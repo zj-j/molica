@@ -1,736 +1,1672 @@
-
-<template>
-  <div class="trader-dashboard">
-
-    <!-- ★★★ 左侧侧边栏 ★★★ -->
-    <div class="sidebar">
-      <div class="brand">
-        <div class="logo-box">⚡</div>
-        <div class="brand-text">MOLICA <span class="version">PRO</span></div>
-      </div>
-
-      <div class="tab-container">
-        <div class="tab-group">
-          <div class="tab-item" :class="{ active: listTab === 'watchlist' }" @click="listTab = 'watchlist'">自选池</div>
-          <div class="tab-item" :class="{ active: listTab === 'holdings' }" @click="listTab = 'holdings'">持仓</div>
-        </div>
-      </div>
-
-      <div class="stock-list custom-scroll">
-        <div v-if="(listTab === 'watchlist' ? watchlist : holdings).length === 0" class="empty-list">
-          <div class="empty-icon">📂</div>
-          暂无关注标的
-        </div>
-
-        <div v-for="(item, index) in (listTab === 'watchlist' ? watchlist : holdings)"
-             :key="item.code" class="stock-item" :class="{ active: currentCode === item.code }" @click="switchStock(item.code)">
-
-          <div class="item-main">
-            <div class="item-top">
-              <span class="item-name">{{ item.name }}</span>
-              <span class="item-price" :class="getPriceColor(item.price, item.preClose)">
-                {{ item.price ? Number(item.price).toFixed(2) : '--' }}
-              </span>
-            </div>
-
-            <div class="item-bottom">
-              <div class="code-tag-group">
-                <span class="tag-market" :class="item.code.startsWith('6')?'sh':'sz'">{{item.code.startsWith('6')?'SH':'SZ'}}</span>
-                <span class="item-code">{{ item.code }}</span>
-              </div>
-              <span class="item-rate" :class="getPriceColor(item.price, item.preClose)" v-if="item.price">
-                {{ getRateDisplay(item.price, item.preClose) }}
-              </span>
-            </div>
-          </div>
-
-          <button class="btn-del" @click.stop="removeFromList(index, listTab)">
-            <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- ★★★ 右侧：主工作台 ★★★ -->
-    <div class="main-workspace">
-      <!-- 顶部状态栏 -->
-      <div class="top-bar">
-        <div class="search-area">
-          <div class="search-box">
-            <span>🔍</span>
-            <input v-model="searchInput" placeholder="输入代码" @keyup.enter="handleSearch" />
-          </div>
-          <div v-if="tempSearchStock" class="search-actions">
-            <span class="found-name">{{ tempSearchStock.name }}</span>
-            <button class="btn-add" @click="addToWatchlist">+ 自选</button>
-          </div>
-        </div>
-
-        <div class="market-info">
-           <div class="system-status" :class="{ 'online': isPolling }">
-             <div class="pulse-dot"></div>
-             <span>{{ isPolling ? 'L2 风控运行中' : '待机' }}</span>
-           </div>
-
-           <button class="btn-config" @click="showConfig = true" :class="{ 'key-active': apiKey }">
-             {{ apiKey ? '🧠 DeepSeek 已连接' : '⚙️ 配置 AI Key' }}
-           </button>
-
-           <div class="price-display">
-             <div class="main-price" :class="getPriceColor(lastPrice, preClosePrice)">
-               {{ (lastPrice || 0).toFixed(2) }}
-             </div>
-             <div class="sub-price" :class="getPriceColor(lastPrice, preClosePrice)">
-               {{ getRateDisplay(lastPrice, preClosePrice) }}
-             </div>
-           </div>
-        </div>
-      </div>
-
-      <!-- 图表核心区 -->
-      <div class="chart-section">
-        <div class="chart-header-row">
-           <div class="header-left-col">
-             <div class="title-group">
-               <h2 class="stock-title">{{ currentName }}</h2>
-               <span class="stock-code">{{ currentCode }}</span>
-               <span v-if="tradeSignal" class="signal-tag" :class="[tradeSignal.type, { 'flash-anim': tradeSignal.isQuant }]">
-                 {{ tradeSignal.isQuant ? '⚡ ' : '' }}{{ tradeSignal.action }}
-               </span>
-             </div>
-
-             <div class="monitor-bar" v-if="!isHistoryMode">
-               <span class="monitor-item">High: <b class="red">{{ sessionHigh > -1 ? sessionHigh.toFixed(2) : '--' }}</b></span>
-               <span class="monitor-item">Low: <b class="green">{{ sessionLow < 9999 ? sessionLow.toFixed(2) : '--' }}</b></span>
-               <span class="monitor-item" v-if="techIndicators">RSI: {{ techIndicators.rsi }}</span>
-             </div>
-           </div>
-
-           <div class="chart-tabs">
-             <button :class="{ active: chartType === 'min' && !isHistoryMode }"
-                     @click="changeChartType('min')">分时(T+0)</button>
-
-             <div class="date-picker-wrapper" :class="{ active: isHistoryMode }" @click="triggerDatePicker">
-                <span class="picker-text">{{ isHistoryMode ? selectedDate : '历史回溯' }}</span>
-                <input ref="dateInputRef" type="date" v-model="selectedDate" @change="handleDateChange" class="hidden-date-input" :max="todayStr" />
-             </div>
-
-             <button :class="{ active: chartType === 'day' }"
-                     @click="changeChartType('day')">日K(缩放)</button>
-           </div>
-        </div>
-
-        <div class="chart-wrapper">
-          <div v-if="loading" class="chart-loading">数据加载中...</div>
-          <div v-if="noData" class="chart-loading">🚫 休市或无数据</div>
-          <div ref="chartRef" class="echart-box"></div>
-        </div>
-      </div>
-
-      <!-- 底部决策面板 -->
-      <div class="ai-panel">
-        <div class="ai-col score-col">
-          <div class="panel-label">决策信号</div>
-          <div v-if="analyzing && !tradeSignal" class="analyzing-text">计算中...</div>
-          <div v-else class="signal-dashboard">
-            <div class="signal-ring" :class="tradeSignal?.type || 'neutral'">
-              <div class="signal-inner">
-                <span class="sig-act">{{ tradeSignal?.action?.substring(0,2) || '--' }}</span>
-                <span class="sig-conf">{{ tradeSignal?.confidence || 0 }}%</span>
-              </div>
-            </div>
-            <div class="source-badge" :class="{ 'quant': tradeSignal?.isQuant }">
-              {{ tradeSignal?.isQuant ? '量化引擎' : 'AI 模型' }}
-            </div>
-          </div>
-        </div>
-
-        <div class="ai-col logic-col custom-scroll">
-          <div class="panel-header-row">
-            <div class="panel-label">逻辑推演</div>
-            <span class="timestamp" v-if="lastAIAnalysisTime">{{ formatTime(lastAIAnalysisTime) }} 更新</span>
-          </div>
-          <div v-if="tradeSignal && tradeSignal.reason" class="strategy-content">
-             <div class="main-reason" :class="{ 'quant-reason': tradeSignal.isQuant }">
-               {{ tradeSignal.reason }}
-             </div>
-             <div class="risk-grid">
-               <div class="risk-item"><span class="lbl">止损线</span><span class="val">{{ tradeSignal.stopLoss || '--' }}</span></div>
-               <div class="risk-item"><span class="lbl">止盈线</span><span class="val">{{ tradeSignal.takeProfit || '--' }}</span></div>
-               <div class="risk-item"><span class="lbl">均价偏离</span><span class="val">{{ vwapBias }}%</span></div>
-             </div>
-          </div>
-          <div v-else class="empty-text">等待数据输入...</div>
-        </div>
-
-        <div class="ai-col news-col custom-scroll">
-          <div class="panel-label">情绪与题材</div>
-          <div v-if="loadingNews" class="empty-text">舆情分析中...</div>
-          <div v-else-if="realNewsContext.newsList.length > 0">
-             <div class="sentiment-row">
-                <div class="bar-bg"><div class="bar-fill" :style="{ width: realNewsContext.uiScore + '%', background: realNewsContext.color }"></div></div>
-                <span :style="{ color: realNewsContext.color }">{{ realNewsContext.sentimentText }}</span>
-             </div>
-             <div class="concept-cloud"><span v-for="c in stockConcepts.slice(0,4)" :key="c" class="c-tag">{{c}}</span></div>
-             <div v-for="(news, idx) in realNewsContext.newsList.slice(0, 2)" :key="idx" class="news-item"><a :href="news.url" target="_blank">{{ news.title }}</a></div>
-          </div>
-          <div v-else class="empty-text">暂无重大消息</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- API 配置弹窗 -->
-    <div v-if="showConfig" class="modal-overlay" @click.self="showConfig = false">
-      <div class="modal-content">
-        <h3>配置 DeepSeek API</h3>
-        <p>启用 L3 级云端分析，结合 L2 本地风控。</p>
-        <input type="password" v-model="tempKey" placeholder="sk-..." class="api-input" />
-        <div class="modal-actions">
-          <button @click="saveKey">保存</button>
-          <button class="cancel" @click="showConfig = false">取消</button>
-        </div>
-      </div>
-    </div>
-  </div>
-</template>
-
 <script setup>
-import { ref, onMounted, onUnmounted, watch, nextTick, computed } from 'vue';
-import * as echarts from 'echarts';
-// 模拟 API 路径，请确保您有对应的服务文件或替换为真实请求
-import { fetchDailyData, fetchMinData, fetchHistoryMinData, fetchStockName, fetchStockNews, fetchStockConcepts } from '@/services/stockApi';
+import { ref, reactive, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ChartController } from '@/utils/ChartController'
+import { useMarketData } from '@/composables/useMarketData'
+import { analyzeRisksWithLLM } from '@/services/aiService'
+import { fetchStockDetails, fetchStockNews, fetchStockConcepts, fetchMarketIndices, fetchGlobalIndices } from '@/services/stockApi'
+import { calculateMA, calculateMACD, calculateBOLL, calculateKDJ } from '@/utils/indicators'
+import { StrategyEngine } from '@/services/strategyEngine'
+import StrategyRadar from './StrategyRadar.vue'
 
-// --- 状态变量 ---
-const currentCode = ref('002131');
-const currentName = ref('利欧股份');
-const watchlist = ref([]);
-const holdings = ref([]);
-const listTab = ref('watchlist');
-const searchInput = ref('');
-const tempSearchStock = ref(null);
-const loading = ref(false);
-const loadingNews = ref(false);
-const analyzing = ref(false);
-const noData = ref(false);
-const showConfig = ref(false);
+// --- State Management ---
+const chartRef = ref(null)
+const activePeriod = ref('min') // 'min', 'day', 'week'
+const listTab = ref('watchlist')
+const searchInput = ref('')
+// const showConfig = ref(false); // Unused
 
-// --- 图表变量 ---
-const chartRef = ref(null);
-let myChart = null; // Chart 实例
-const chartType = ref('min');
-const isHistoryMode = ref(false);
-const selectedDate = ref('');
-const todayStr = new Date().toISOString().split('T')[0];
-const dateInputRef = ref(null);
+// Chart Indicators Config
+const chartConfig = ref({
+    main: 'MA', // 'MA' | 'BOLL' | 'NONE'
+    sub: 'VOL'  // 'VOL' | 'MACD' | 'KDJ'
+})
 
-const lastPrice = ref(0);
-const preClosePrice = ref(0);
-const vwapBias = ref('0.00');
+const showAIModal = ref(false)
+const isAnalyzing = ref(false)
+const aiReport = ref(null)
+const t0Signal = ref(null) // Real-time T+0 Signal
+const strategyEngine = new StrategyEngine()
 
-// --- 智能引擎 ---
-const apiKey = ref(localStorage.getItem('molica_deepseek_key') || '');
-const tempKey = ref('');
-const useDeepSeek = computed(() => !!apiKey.value);
-const tradeSignal = ref(null);
-const techIndicators = ref(null);
-const realNewsContext = ref({ newsList: [], uiScore: 50, color: '#bbb', sentimentText: '-' });
-const stockConcepts = ref([]);
+const showPositionModal = ref(false)
+const positionForm = reactive({
+    code: '',
+    name: '',
+    cost: '',
+    amount: ''
+})
 
-const pollTimer = ref(null);
-const isPageVisible = ref(true);
-const isPolling = computed(() => !!pollTimer.value);
-const lastAIAnalysisTime = ref(0);
-const sessionHigh = ref(-Infinity);
-const sessionLow = ref(Infinity);
+const {
+    watchlist,
+    holdings,
+    currentCode,
+    currentStock,
+    klineData,
+    marketStatus,
+    // isPolling, // Unused
+    initMockData,
+    switchStock,
+    startPolling,
+    stopPolling,
+    searchAndAddStock,
+    updateHolding,
+    removeStock
+} = useMarketData()
 
-// --- 工具函数 ---
-const safeFixed = (v, d = 2) => (v === undefined || v === null || isNaN(v)) ? '0.00' : Number(v).toFixed(d);
-const getPriceColor = (cur, pre) => !cur || !pre ? 'white' : (cur > pre ? 'red' : (cur < pre ? 'green' : 'white'));
-const getRateDisplay = (cur, pre) => { if (!cur || !pre) return '0.00%'; const r = ((cur - pre) / pre) * 100; return (r > 0 ? '+' : '') + safeFixed(r) + '%'; };
-const formatTime = (ts) => { const d = new Date(ts); return `${d.getHours()}:${d.getMinutes()<10?'0'+d.getMinutes():d.getMinutes()}`; };
-const saveKey = () => { apiKey.value = tempKey.value; localStorage.setItem('molica_deepseek_key', tempKey.value); showConfig.value = false; runAnalysis(currentCode.value, currentName.value); };
+const openPositionEdit = () => {
+    if (!currentStock.value) return
+    const h = holdings.value.find(s => s.code === currentStock.value.code)
+    positionForm.code = currentStock.value.code
+    positionForm.name = currentStock.value.name
+    positionForm.cost = h ? h.cost : currentStock.value.price
+    positionForm.amount = h ? h.amount : 1000
+    showPositionModal.value = true
+}
 
-// --- L2 本地量化风控 ---
-const runLocalQuantLogic = (currPrice, avgPrice, preClose) => {
-  if (currPrice > sessionHigh.value) sessionHigh.value = currPrice;
-  if (currPrice < sessionLow.value) sessionLow.value = currPrice;
-  const bias = avgPrice > 0 ? (currPrice - avgPrice) / avgPrice : 0;
-  vwapBias.value = (bias * 100).toFixed(2);
-  const gainRate = (currPrice - preClose) / preClose;
-
-  if (gainRate > 0.02) {
-    const drawDown = (sessionHigh.value - currPrice) / sessionHigh.value;
-    if (drawDown > 0.015) return { triggered: true, action: '回撤止盈', type: 'sell', confidence: 99, reason: `[量化] 从高点 ${sessionHigh.value} 回撤 ${(drawDown*100).toFixed(1)}%`, stopLoss: (sessionHigh.value * 0.985).toFixed(2), takeProfit: '-' };
-  }
-  if (bias > 0.03) return { triggered: true, action: '乖离高抛', type: 'sell', confidence: 85, reason: `[量化] 偏离均价 ${(bias*100).toFixed(1)}% 超买`, stopLoss: currPrice.toFixed(2), takeProfit: avgPrice.toFixed(2) };
-  if (bias < -0.04) return { triggered: true, action: '超跌博弈', type: 'buy', confidence: 80, reason: `[量化] 偏离均价 ${(Math.abs(bias)*100).toFixed(1)}% 超跌`, stopLoss: (currPrice * 0.98).toFixed(2), takeProfit: avgPrice.toFixed(2) };
-  if (gainRate < -0.07 && currPrice <= sessionLow.value) return { triggered: true, action: '紧急止损', type: 'sell', confidence: 100, reason: `[量化] 跌幅超 7% 且创新低`, stopLoss: '-', takeProfit: '-' };
-  return null;
-};
-
-// --- L3 AI 分析 ---
-const analyzeWithDeepSeek = async (name, price, indicators, newsList) => {
-  if (!apiKey.value) return null;
-  const newsTitles = newsList.slice(0, 3).map(n => n.title).join('; ');
-  const systemPrompt = `你是一个高频量化交易系统。请分析数据并输出JSON。
-  要求：
-  1. "action" 必须为简短的中文动词（2-4字），例如：买入、卖出、持有、观望、强力买入、获利了结。
-  2. "type" 只能是：buy, sell, neutral (用于显示颜色)。
-  3. "reason" 用中文简述理由。
-
-  输出格式: { "action": "中文动作", "type": "buy/sell/neutral", "confidence": 0-100, "reason": "中文理由...", "stopLoss": "...", "takeProfit": "..." }`;
-  const userContent = `标的:${name}, 现价:${price}, RSI:${indicators.rsi}, 新闻:${newsTitles}`;
-  try {
-    const res = await fetch('https://api.deepseek.com/chat/completions', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey.value}` },
-      body: JSON.stringify({ model: 'deepseek-chat', messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userContent }], temperature: 0.1 })
-    });
-    const data = await res.json();
-    return JSON.parse(data.choices[0].message.content.replace(/```json|```/g, '').trim());
-  } catch (e) { return null; }
-};
-
-const calcIndicators = (klineData) => {
-  if (!klineData || klineData.length < 20) return null;
-  const closes = klineData.map(d => parseFloat(d[2]));
-  let gains=0, losses=0;
-  for(let i=1; i<=14; i++){ let diff=closes[closes.length-i]-closes[closes.length-i-1]; if(diff>=0)gains+=diff; else losses-=diff; }
-  const rsi = 100 - (100/(1+(gains/losses)));
-  return { rsi: rsi.toFixed(1), ma20: (closes.slice(-20).reduce((a,b)=>a+b,0)/20).toFixed(2) };
-};
-
-const fetchRealNewsData = async (code) => {
-  loadingNews.value = true;
-  try {
-    const [news, concepts] = await Promise.all([fetchStockNews(code), fetchStockConcepts(code)]);
-    stockConcepts.value = concepts;
-    let score = 0;
-    news.forEach(n => { if(/增长|利好|中标/.test(n.title)) score++; if(/亏损|调查|减持/.test(n.title)) score--; });
-    const uiScore = Math.min(Math.max((score+2)/4*100, 10), 90);
-    realNewsContext.value = { newsList: news, uiScore, color: score > 0 ? '#F44336' : (score < 0 ? '#00C853' : '#bbb'), sentimentText: score > 0 ? '偏多' : '偏空' };
-    return news;
-  } catch { return []; } finally { loadingNews.value = false; }
-};
-
-// --- 数据加载与图表逻辑 ---
-const runAnalysis = async (code, name, silent = false) => {
-  currentCode.value = code; currentName.value = name;
-  if(!silent) {
-    loading.value = true;
-    analyzing.value = true;
-    noData.value = false;
-  }
-
-  try {
-    const newsList = await fetchRealNewsData(code);
-    const klineData = await fetchDailyData(code);
-
-    if(klineData && klineData.length > 0) {
-      if(!silent) {
-        lastPrice.value = parseFloat(klineData[klineData.length-1][2]);
-        preClosePrice.value = parseFloat(klineData[klineData.length-1][1]);
-      }
-      const inds = calcIndicators(klineData);
-      techIndicators.value = inds;
-
-      if (useDeepSeek.value && (!silent || Date.now() - lastAIAnalysisTime.value > 600000)) {
-         const aiRes = await analyzeWithDeepSeek(name, lastPrice.value, inds, newsList);
-         if(aiRes) {
-           tradeSignal.value = { ...aiRes, isQuant: false };
-           lastAIAnalysisTime.value = Date.now();
-         }
-      } else if (!useDeepSeek.value) {
-         tradeSignal.value = { action: '观望', type: 'neutral', confidence: 50, reason: '未配置 AI Key，仅展示数据', stopLoss: '-', takeProfit: '-' };
-      }
+const savePosition = () => {
+    updateHolding(positionForm.code, positionForm.cost, positionForm.amount)
+    showPositionModal.value = false
+    // 如果不在持仓列表，切换过去查看效果
+    if (listTab.value !== 'holdings') {
+        listTab.value = 'holdings'
     }
+}
 
-    if(!silent) analyzing.value = false;
+const statusMap = {
+    CLOSED: { text: 'MARKET CLOSED', color: '#8c8c8c' },
+    PRE: { text: 'PRE-MARKET', color: '#faad14' },
+    TRADING: { text: 'TRADING LIVE', color: '#52c41a' },
+    BREAK: { text: 'LUNCH BREAK', color: '#1890ff' }
+}
 
-    if (chartType.value === 'day') {
-      // 切换到日K模式前，如果有旧的图表且无数据，可能已销毁，这里需要重新初始化
-      if(!myChart && !noData.value) { myChart = echarts.init(chartRef.value); }
-      if(klineData) {
-        // 如果之前销毁了，重建
-        if(!myChart) myChart = echarts.init(chartRef.value);
-        renderKLineChart(klineData);
-      }
-    } else {
-      const func = isHistoryMode.value ? fetchHistoryMinData : fetchMinData;
-      const arg = isHistoryMode.value ? selectedDate.value.replace(/-/g,'') : code;
-      const res = await func(code, arg);
-      const minData = res.data || [];
-      const pClose = res.prePrice;
 
-      if (!isHistoryMode.value && minData.length > 0) {
-        lastPrice.value = parseFloat(minData[minData.length-1].price);
-        preClosePrice.value = pClose;
-      }
-
-      // ★★★★★ 修复：当无数据时，直接销毁实例，彻底杜绝 "hoverState" 报错 ★★★★★
-      if (!minData || minData.length === 0) {
-        noData.value = true;
-        if (myChart) {
-          myChart.dispose(); // 销毁：移除所有事件监听和DOM绑定
-          myChart = null;    // 置空引用
-        }
-      } else {
-        noData.value = false;
-        // 有数据时，如果实例被销毁了，需要重新初始化
-        if (!myChart) {
-          await nextTick(); // 确保 DOM 存在
-          myChart = echarts.init(chartRef.value);
-          window.addEventListener('resize', ()=>myChart?.resize());
-        }
-        renderMinChart(minData, pClose);
-      }
-      // ★★★★★ 修复结束 ★★★★★
-    }
-  } catch(e) { console.error(e); } finally { loading.value = false; }
-};
-
-const isTradingTime = () => {
-  const now = new Date();
-  const m = now.getHours() * 60 + now.getMinutes();
-  return (m >= 555 && m <= 690) || (m >= 780 && m <= 900);
-};
-
-const startPolling = () => {
-  stopPolling();
-  sessionHigh.value = -Infinity;
-  sessionLow.value = Infinity;
-  if (isHistoryMode.value) return;
-
-  pollTimer.value = setInterval(async () => {
-    if (!isPageVisible.value || !isTradingTime() || chartType.value !== 'min') return;
-    try {
-      const { data: minData, prePrice } = await fetchMinData(currentCode.value);
-      if (minData && minData.length > 0) {
-        // 如果之前无数据导致实例销毁，轮询到数据时需要重建
-        if (!myChart) {
-            noData.value = false;
-            myChart = echarts.init(chartRef.value);
-        }
-        renderMinChart(minData, prePrice);
-        const latest = minData[minData.length - 1];
-        const curPrice = parseFloat(latest.price);
-        lastPrice.value = curPrice;
-        const quantRes = runLocalQuantLogic(curPrice, parseFloat(latest.avg), prePrice);
-        if (quantRes && quantRes.triggered) tradeSignal.value = { ...quantRes, isQuant: true };
-        const now = Date.now();
-        if (useDeepSeek.value && (now - lastAIAnalysisTime.value > 600000)) runAnalysis(currentCode.value, currentName.value, true);
-      }
-    } catch(e){}
-  }, 3000);
-};
-
-const stopPolling = () => { if(pollTimer.value) { clearInterval(pollTimer.value); pollTimer.value = null; } };
+// --- Chart Controller (Non-Reactive) ---
+let chartCtrl = null
 
 onMounted(async () => {
-  try { const w = localStorage.getItem('molica_watchlist'); if(w) watchlist.value = JSON.parse(w); } catch{}
-  await nextTick();
-  // 初始不急着 init，等数据来了再 init，或者这里 init 后在无数据时 dispose
-  myChart = echarts.init(chartRef.value);
-  window.addEventListener('resize', ()=>myChart?.resize());
-  document.addEventListener('visibilitychange', () => { isPageVisible.value = !document.hidden; if(isPageVisible.value) runAnalysis(currentCode.value, currentName.value, true); });
-  await runAnalysis(currentCode.value, currentName.value);
-  startPolling();
-});
+    // 1. 初始化数据
+    initMockData()
 
-onUnmounted(() => { stopPolling(); myChart?.dispose(); myChart = null; });
-// 切换图表类型时，不需要手动 clear，交给 runAnalysis 的逻辑去处理 dispose 或 render
-watch(chartType, (n) => {
-  if(n === 'min' && !isHistoryMode.value) startPolling(); else stopPolling();
-});
-watch(isHistoryMode, (v) => {
-  if(v) stopPolling(); else if(chartType.value==='min') startPolling();
-});
-
-const switchStock = (code) => {
-  const item = [...watchlist.value, ...holdings.value].find(i=>i.code===code);
-  changeChartType('min');
-  runAnalysis(code, item?.name || code);
-};
-const handleSearch = async () => {
-  if(!searchInput.value) return; loading.value = true;
-  try { const name = await fetchStockName(searchInput.value); tempSearchStock.value = { code: searchInput.value, name, price: 0 }; switchStock(searchInput.value); } catch { alert('未找到'); } finally { loading.value = false; }
-};
-const addToWatchlist = () => { if(tempSearchStock.value && !watchlist.value.find(i=>i.code===tempSearchStock.value.code)) { watchlist.value.push(tempSearchStock.value); localStorage.setItem('molica_watchlist', JSON.stringify(watchlist.value)); tempSearchStock.value = null; searchInput.value = ''; } };
-const removeFromList = (i) => { watchlist.value.splice(i, 1); localStorage.setItem('molica_watchlist', JSON.stringify(watchlist.value)); };
-const triggerDatePicker = () => dateInputRef.value?.showPicker();
-const handleDateChange = () => {
-  if(selectedDate.value) {
-    chartType.value = 'min';
-    isHistoryMode.value = true;
-    runAnalysis(currentCode.value, currentName.value);
-  }
-};
-const changeChartType = (t) => {
-  selectedDate.value = '';
-  isHistoryMode.value = false;
-  chartType.value = t;
-  runAnalysis(currentCode.value, currentName.value);
-};
-
-// --- ECharts 渲染 ---
-const renderMinChart = (data, preClose) => {
-  if(!myChart || !data || data.length === 0) return;
-
-  const times = data.map(i=>i.time);
-  const prices = data.map(i=>Number(i.price));
-  const avgs = data.map(i=>Number(i.avg));
-  const vols = data.map((i, idx) => ({
-    value: Number(i.vol),
-    itemStyle: { color: (idx > 0 && Number(i.price) >= Number(data[idx-1].price)) ? '#F44336' : '#00C853' }
-  }));
-  const range = Math.max(Math.abs(Math.max(...prices)-preClose), Math.abs(Math.min(...prices)-preClose), preClose*0.01) * 1.1;
-
-  myChart.setOption({
-    backgroundColor: '#000',
-    animation: false,
-    tooltip: {
-      show: true,
-      trigger: 'axis',
-      axisPointer: { type: 'line', lineStyle: { color: '#666', type: 'dashed' } },
-      confine: true,
-      backgroundColor: 'rgba(50,50,50,0.9)',
-      borderColor: '#333',
-      textStyle: { color: '#eee' },
-      // ★★★ Tooltip 格式化：强制两位小数 ★★★
-      formatter: function(params) {
-        let res = params[0].name + '<br/>'; // 时间
-        params.forEach(item => {
-          let val = item.value;
-          // 如果是数字且不是成交量（简单判断：均价和价格通常有小数，成交量通常较大且整数）
-          // 这里通过 seriesName 判断更严谨
-          if (item.seriesName === '成交量') {
-            val = Math.floor(val);
-          } else {
-            val = Number(val).toFixed(2); // 强制2位小数
-          }
-          // 手动构建圆点
-          const marker = item.marker ? item.marker : `<span style="display:inline-block;margin-right:4px;border-radius:10px;width:10px;height:10px;background-color:${item.color};"></span>`;
-          res += `${marker}${item.seriesName}: <b>${val}</b><br/>`;
-        });
-        return res;
-      }
-    },
-    axisPointer: { show: true, link: [{ xAxisIndex: [0, 1] }] },
-    grid: [{ top: '5%', height: '60%', left: 50, right: 50 }, { top: '70%', height: '20%', left: 50, right: 50 }],
-    xAxis: [
-      { type: 'category', data: times, gridIndex: 0, axisLabel: { interval: 29 }, splitLine: { show: false }, axisPointer: { show: true } },
-      { type: 'category', data: times, gridIndex: 1, axisLabel: { show: false }, splitLine: { show: false }, axisPointer: { type: 'shadow', label: { show: false } } }
-    ],
-    yAxis: [
-      {
-        show: true, scale: true, min: preClose-range, max: preClose+range, interval: range, gridIndex: 0,
-        splitLine: { show: true, lineStyle: { color: '#222' } },
-        // ★★★ Y轴格式化：强制两位小数 ★★★
-        axisLabel: {
-          formatter: (value) => value.toFixed(2),
-          color: v=>v>preClose?'#F44336':'#00C853'
+    // 2. 初始化图表控制器
+    if (chartRef.value) {
+        try {
+            chartCtrl = new ChartController(chartRef.value)
+            // 默认载入第一只股票
+            if (watchlist.value.length > 0) {
+                switchStock(watchlist.value[0].code)
+            }
+        } catch (e) {
+            console.error("Failed to init chart:", e)
         }
-      },
-      { show: true, scale: true, gridIndex: 1, splitNumber: 2, axisLabel: { show: false }, splitLine: { show: false } }
-    ],
-    series: [
-      { name: '价格', type: 'line', data: prices, xAxisIndex: 0, yAxisIndex: 0, lineStyle: { width: 1, color: '#fff' }, areaStyle: { color: new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:'rgba(255,255,255,0.2)'},{offset:1,color:'rgba(0,0,0,0)'}]) }, markLine: { data: [{ yAxis: preClose }], symbol: 'none', lineStyle: { type: 'dashed', color: '#666' } } },
-      { name: '均价', type: 'line', data: avgs, xAxisIndex: 0, yAxisIndex: 0, lineStyle: { width: 1, color: '#FFEB3B', type: 'dashed' }, symbol: 'none' },
-      { name: '成交量', type: 'bar', data: vols, xAxisIndex: 1, yAxisIndex: 1 }
-    ]
-  }, true);
-};
+    }
 
-const renderKLineChart = (data) => {
-  if(!myChart) return;
-  const dates = data.map(i=>i[0]);
-  const vals = data.map(i=>[parseFloat(i[1]), parseFloat(i[2]), parseFloat(i[4]), parseFloat(i[3])]);
-  const vols = data.map(i => ({ value: parseFloat(i[5]), itemStyle: { color: parseFloat(i[2]) >= parseFloat(i[1]) ? '#F44336' : '#00C853' } }));
-  myChart.setOption({
-    backgroundColor: '#000',
-    animation: false,
-    tooltip: {
-      show: true, trigger: 'axis',
-      axisPointer: { type: 'line', lineStyle: { color: '#666', type: 'dashed' } },
-      confine: true, backgroundColor: 'rgba(50,50,50,0.9)', borderColor: '#333', textStyle: { color: '#eee' },
-      formatter: function(params) {
-        let res = params[0].name + '<br/>';
-        params.forEach(item => {
-           let val = item.value;
-           if(Array.isArray(val)) {
-             // K线数据 [open, close, low, high]
-             res += `开:${Number(val[1]).toFixed(2)} 收:${Number(val[2]).toFixed(2)}<br/>低:${Number(val[3]).toFixed(2)} 高:${Number(val[4]).toFixed(2)}<br/>`;
-           } else {
-             res += `${item.seriesName}: ${Math.floor(val)}<br/>`;
-           }
-        });
-        return res;
-      }
-    },
-    axisPointer: { show: true, link: [{ xAxisIndex: [0, 1] }] },
-    grid: [{ left: 50, right: 50, top: 20, height: '55%' }, { left: 50, right: 50, top: '65%', height: '15%' }],
-    xAxis: [
-      { type: 'category', data: dates, scale: true, boundaryGap: false, axisLine: { onZero: false }, splitLine: { show: false }, gridIndex: 0, axisPointer: { show: true } },
-      { type: 'category', data: dates, gridIndex: 1, axisLabel: { show: false }, axisPointer: { type: 'shadow', label: { show: false } } }
-    ],
-    yAxis: [
-      { show: true, scale: true, splitLine: { lineStyle: { color: '#222' } }, gridIndex: 0, axisLabel: { formatter: (v)=>v.toFixed(2) } },
-      { show: true, scale: true, gridIndex: 1, splitNumber: 3, axisLabel: { show: false }, splitLine: { show: false } }
-    ],
-    dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], start: 50, end: 100 }, { type: 'slider', xAxisIndex: [0, 1], start: 50, end: 100, bottom: 0, height: 20, borderColor: '#333', fillerColor: 'rgba(255,255,255,0.1)', textStyle: { color: '#888' } }],
-    series: [{ name: '日K', type: 'candlestick', data: vals, itemStyle: { color: '#F44336', color0: '#00C853', borderColor: '#F44336', borderColor0: '#00C853' }, xAxisIndex: 0, yAxisIndex: 0 }, { name: '成交量', type: 'bar', data: vols, xAxisIndex: 1, yAxisIndex: 1 }]
-  }, true);
-};
+    // 3. 启动数据轮询
+    startPolling()
+})
+
+onUnmounted(() => {
+    stopPolling()
+    if (chartCtrl) {
+        chartCtrl.dispose()
+        chartCtrl = null
+    }
+})
+
+const startAIAnalysis = async () => {
+    if (!currentStock.value) return
+
+    showAIModal.value = true
+    if (aiReport.value && aiReport.value.code === currentCode.value) return // cache check
+
+    isAnalyzing.value = true
+    aiReport.value = null // reset
+
+    try {
+        const [details, news, concepts, marketIndices, globalIndices] = await Promise.all([
+            fetchStockDetails(currentCode.value),
+            fetchStockNews(currentCode.value),
+            fetchStockConcepts(currentCode.value),
+            fetchMarketIndices(),
+            fetchGlobalIndices()
+        ])
+
+        const stockInfo = {
+            name: currentStock.value.name,
+            code: currentCode.value,
+            price: currentStock.value.price,
+            changePercent: ((currentStock.value.price - currentStock.value.preClose) / currentStock.value.preClose * 100).toFixed(2)
+        }
+
+        const report = await analyzeRisksWithLLM(stockInfo, details, klineData.value, news, concepts, marketIndices, globalIndices)
+        aiReport.value = { ...report, code: currentCode.value } // attach code for cache
+    } catch (e) {
+        console.error(e)
+        aiReport.value = { error: true, summary: "分析失败，请稍后重试。" }
+    } finally {
+        isAnalyzing.value = false
+    }
+}
+
+// --- Watchers ---
+watch([activePeriod], async () => {
+    // 切换周期时重新加载数据
+    await switchStock(currentCode.value, activePeriod.value)
+    aiReport.value = null // clear report on switch
+    t0Signal.value = null
+})
+
+watch(() => chartConfig.value, () => {
+    // 指标切换，立即重绘
+    if (activePeriod.value !== 'min') {
+        renderChart()
+    }
+}, { deep: true })
+
+watch([klineData], async () => {
+    if (!chartCtrl) return
+    await nextTick()
+    renderChart()
+
+    // T+0 Strategy Analysis (Only in Min mode and Trading hours)
+    if (activePeriod.value === 'min' && klineData.value && klineData.value.length > 0) {
+        t0Signal.value = strategyEngine.analyze(klineData.value)
+    } else {
+        t0Signal.value = null
+    }
+}, { deep: false })
+
+// --- Rendering Logic ---
+const renderChart = () => {
+    if (!klineData.value || klineData.value.length === 0) {
+        // 可以显示 Loading 或 Empty 状态
+        return
+    }
+
+    if (activePeriod.value === 'min') {
+        renderMinLine()
+    } else {
+        renderCandleStick()
+    }
+}
+
+const renderMinLine = () => {
+    const rawData = klineData.value
+    // Make a Map for quick lookup
+    const dataMap = new Map()
+    rawData.forEach(item => {
+        // format: "YYYY-MM-DD HH:mm" -> "HH:mm"
+        const t = item[0].split(' ')[1] || item[0]
+        dataMap.set(t, item)
+    })
+
+    // 1. Generate Full Time Axis (09:15 - 15:00)
+    const times = []
+    const pushTime = (h, m) => {
+        times.push(`${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`)
+    }
+    // Call Auction: 09:15-09:25
+    for (let m = 15; m <= 25; m++) pushTime(9, m)
+    // Gap: 09:26-09:29 (Visual gap only, we don't display labels usually, but axis needs continuity if linear? No, category axis.)
+    // Standard: 09:30 - 11:30
+    for (let m = 30; m <= 59; m++) pushTime(9, m)
+    for (let h = 10; h <= 11; h++) {
+        for (let m = 0; m <= 59; m++) {
+            if (h == 11 && m > 30) break
+            pushTime(h, m)
+        }
+    }
+    // Afternoon: 13:00 - 15:00
+    for (let h = 13; h <= 15; h++) {
+        for (let m = 0; m <= 59; m++) {
+            if (h == 15 && m > 0) break
+            pushTime(h, m)
+        }
+    }
+
+    // 2. Align Data
+    const prices = []
+    const avgPrices = []
+    const vols = []
+    let lastValidPrice = null
+
+    // We need preClose for 0-axis logic
+    const preClose = currentStock.value?.preClose || (rawData.length > 0 ? parseFloat(rawData[rawData.length - 1][2]) : 0)
+
+    // 3. Populate Arrays
+    times.forEach(t => {
+        const item = dataMap.get(t)
+        if (item) {
+            const p = parseFloat(item[2])
+            const avg = parseFloat(item[6])
+            const vol = parseFloat(item[5])
+            prices.push(isNaN(p) ? null : p)
+            avgPrices.push((isNaN(avg) || avg === 0) ? null : avg)
+
+            // Vol Color Logic: Compare with PREVIOUS valid price
+            // If p > prevValidPrice -> Red, else Green
+            // If it's the very first point, compare with preClose
+            let isUp = false
+
+            // Find last non-null price from `prices` array (which we just pushed to, but it might contain nulls)
+            // Wait, we can't look at `prices` easily as we are building it.
+            // Let's use `lastValidPrice` variable.
+
+            let comparePrice = lastValidPrice !== null ? lastValidPrice : preClose
+
+            // If current p is valid, update valid price tracker
+            if (!isNaN(p)) {
+                if (p >= comparePrice) isUp = true
+                else isUp = false
+
+                lastValidPrice = p // Update for NEXT iteration
+            } else {
+                // If p is null (no trade this minute), what color for volume?
+                // Volume should be 0 anyway if p is null?
+                // If vol > 0 but p is null (unlikely in this data structure), we use previous state
+            }
+
+            const barColor = isUp ? '#ff4d4f' : '#52c41a'
+
+            vols.push({ value: vol, itemStyle: { color: barColor } })
+        } else {
+            prices.push(null)
+            avgPrices.push(null)
+            vols.push(null)
+        }
+    })
+
+    // 4. Calculate Min/Max for Axis (ignoring nulls)
+    const validPrices = prices.filter(p => p !== null && p > 0) // FILTER ZERO VALUES
+
+    // Fallback logic for preClose if it's 0
+    let effectivePreClose = preClose
+    if (!effectivePreClose || effectivePreClose === 0) {
+        if (validPrices.length > 0) {
+            effectivePreClose = validPrices[0] // Use first price if preClose missing
+        } else {
+            effectivePreClose = 10.00 // Total fallback to avoid div by zero
+        }
+    }
+
+    let maxPrice = effectivePreClose
+    let minPrice = effectivePreClose
+    if (validPrices.length > 0) {
+        maxPrice = Math.max(...validPrices)
+        minPrice = Math.min(...validPrices)
+    }
+
+    const maxDiff = Math.max(Math.abs(maxPrice - effectivePreClose), Math.abs(minPrice - effectivePreClose))
+    let ratio = maxDiff / effectivePreClose
+    if (ratio < 0.005) ratio = 0.005
+    if (ratio > 0.10) ratio = 0.10
+    ratio = ratio * 1.05
+
+    const yMax = effectivePreClose * (1 + ratio)
+    const yMin = effectivePreClose * (1 - ratio)
+    const interval = (yMax - yMin) / 2
+    const color = (validPrices[validPrices.length - 1] || effectivePreClose) >= effectivePreClose ? '#ff4d4f' : '#52c41a'
+
+
+    const option = {
+        backgroundColor: '#141414',
+        animation: false,
+        // grid: { top: 40, left: 60, right: 20, bottom: 30 },
+        tooltip: {
+            trigger: 'axis',
+            axisPointer: { type: 'cross', label: { backgroundColor: '#333' } },
+            backgroundColor: 'rgba(20, 20, 20, 0.9)',
+            borderColor: '#434343',
+            textStyle: { color: '#f0f0f0' },
+            formatter: (params) => {
+                let res = ''
+                if (params && params.length) {
+                    res += params[0].name + '<br/>'
+                    params.forEach(item => {
+                        const val = item.value
+                        if (item.value == null) return
+                        if (item.seriesName === 'Price') {
+                            const p = Number(val)
+                            const pChange = ((p - effectivePreClose) / effectivePreClose * 100).toFixed(2)
+                            const pColor = p >= effectivePreClose ? '#ff4d4f' : '#52c41a'
+                            res += `Price: <b style="color:${pColor}">${p.toFixed(2)}</b> (${pChange}%)<br/>`
+                        } else if (item.seriesName === 'Avg') {
+                            res += `Avg: <b style="color:#faad14">${Number(val).toFixed(2)}</b><br/>`
+                        } else if (item.seriesName === 'Vol') {
+                            res += `Vol: ${item.value}<br/>`
+                        }
+                    })
+                }
+                return res
+            }
+        },
+        axisPointer: { link: { xAxisIndex: 'all' } },
+        grid: [
+            { left: 60, right: 60, top: 40, height: '60%' }, // Increase right padding for % axis
+            { left: 60, right: 60, top: '75%', height: '20%' }
+        ],
+        xAxis: [
+            {
+                type: 'category',
+                data: times,
+                axisLine: { lineStyle: { color: '#434343' } },
+                axisTick: { show: false },
+                axisLabel: { show: false }, // 隐藏第一个轴的标签
+                splitLine: { show: false }
+            },
+            {
+                type: 'category',
+                data: times,
+                gridIndex: 1,
+                axisLine: { lineStyle: { color: '#434343' } },
+                axisTick: { show: false },
+                axisLabel: {
+                    color: '#8c8c8c',
+                    interval: 29, // Show roughly every 30 mins
+                    formatter: function (value) {
+                        if (value === '09:30') return '09:30'
+                        if (value === '11:30') return '11:30/13:00'
+                        if (value === '15:00') return '15:00'
+                        if (value === '09:15') return '09:15'
+                        return ''
+                    }
+                },
+                position: 'bottom'
+            }
+        ],
+        yAxis: [
+            // Left Axis: Price
+            {
+                type: 'value',
+                scale: false,
+                min: yMin,
+                max: yMax,
+                interval: interval,
+                splitLine: { lineStyle: { color: '#262626' } },
+                axisLabel: {
+                    color: (val) => {
+                        // Fix imprecise float comparison by epsilon
+                        if (val > effectivePreClose + 0.001) return '#ff4d4f'
+                        if (val < effectivePreClose - 0.001) return '#52c41a'
+                        return '#fff' // Base line white
+                    },
+                    formatter: (val) => val.toFixed(2)
+                }
+            },
+            // Volume Axis (Bottom Chart)
+            {
+                type: 'value',
+                gridIndex: 1,
+                splitNumber: 2,
+                splitLine: { show: false },
+                axisLabel: { show: false }
+            },
+            // Right Axis: Percentage
+            {
+                type: 'value',
+                scale: false,
+                min: -ratio * 100,
+                max: ratio * 100,
+                interval: ratio * 100,
+                position: 'right',
+                axisLabel: {
+                    formatter: (val) => val.toFixed(2) + '%',
+                    color: (val) => {
+                        if (val > 0.001) return '#ff4d4f'
+                        if (val < -0.001) return '#52c41a'
+                        return '#fff'
+                    }
+                },
+                splitLine: { show: false }
+            }
+        ],
+        series: [
+            {
+                name: 'Price',
+                type: 'line',
+                data: prices,
+                showSymbol: false,
+                symbol: 'none',
+                lineStyle: { width: 2, color: color },
+                // ★★★ Mark Line for Yesterday Close (Zero Axis) ★★★
+                markLine: {
+                    silent: true,
+                    symbol: 'none',
+                    lineStyle: {
+                        color: '#fff',
+                        type: 'dashed',
+                        opacity: 0.3
+                    },
+                    label: { show: false },
+                    data: [{ yAxis: effectivePreClose }]
+                },
+                areaStyle: {
+                    color: {
+                        type: 'linear',
+                        x: 0, y: 0, x2: 0, y2: 1,
+                        colorStops: [
+                            { offset: 0, color: color },
+                            { offset: 1, color: 'transparent' }
+                        ]
+                    },
+                    opacity: 0.2
+                },
+                connectNulls: true,
+                // ★★★ Mark Area: Call Auction ★★★
+                markArea: {
+                    silent: true,
+                    itemStyle: {
+                        color: 'rgba(250, 173, 20, 0.05)' // Subtle Yellow Tint
+                    },
+                    data: [
+                        [
+                            {
+                                name: '竞价',
+                                xAxis: '09:15',
+                                label: {
+                                    show: true,
+                                    position: 'insideTop',
+                                    color: '#faad14',
+                                    fontSize: 10
+                                }
+                            },
+                            {
+                                xAxis: '09:25'
+                            }
+                        ]
+                    ]
+                }
+            },
+            {
+                name: 'Avg',
+                type: 'line',
+                data: avgPrices,
+                symbol: 'none',
+                lineStyle: { width: 1, color: '#faad14', opacity: 0.9 }, // Yellow line for Avg
+                connectNulls: true,
+                z: 1 // Layer on top
+            },
+            {
+                name: 'Vol',
+                type: 'bar',
+                xAxisIndex: 1,
+                yAxisIndex: 1,
+                data: vols
+            }
+        ]
+    }
+
+    chartCtrl.setOption(option, true)
+}
+
+const renderCandleStick = () => {
+    const data = klineData.value
+    const times = data.map(d => d[0])
+    const values = data.map(d => [d[1], d[2], d[3], d[4]].map(Number))
+
+    // Base Option
+    const option = {
+        backgroundColor: '#141414',
+        animation: false,
+        tooltip: {
+            trigger: 'axis',
+            axisPointer: { type: 'cross' }
+        },
+        axisPointer: { link: { xAxisIndex: 'all' } },
+        grid: [
+            { left: 60, right: 20, top: 40, height: '55%' },
+            { left: 60, right: 20, top: '70%', height: '20%' }
+        ],
+        xAxis: [
+            { type: 'category', data: times, axisLine: { lineStyle: { color: '#434343' } }, axisLabel: { show: false } },
+            { type: 'category', data: times, gridIndex: 1, axisLine: { lineStyle: { color: '#434343' } }, axisLabel: { color: '#8c8c8c' } }
+        ],
+        yAxis: [
+            { scale: true, splitLine: { lineStyle: { color: '#262626' } }, axisLabel: { color: '#8c8c8c' } },
+            { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: { show: false }, splitLine: { show: false } }
+        ],
+        dataZoom: [
+            { type: 'inside', xAxisIndex: [0, 1], start: 60, end: 100 },
+            { type: 'slider', xAxisIndex: [0, 1], start: 60, end: 100, bottom: 5, height: 20, borderColor: '#333' }
+        ],
+        series: [
+            {
+                name: 'KLine',
+                type: 'candlestick',
+                data: values,
+                itemStyle: { color: '#ff4d4f', color0: '#52c41a', borderColor: '#ff4d4f', borderColor0: '#52c41a' }
+            }
+        ]
+    }
+
+    // --- Main Indicator Overlays ---
+    if (chartConfig.value.main === 'MA') {
+        const ma5 = calculateMA(data, 5)
+        const ma10 = calculateMA(data, 10)
+        const ma20 = calculateMA(data, 20)
+        option.series.push(
+            { name: 'MA5', type: 'line', data: ma5, smooth: true, showSymbol: false, lineStyle: { width: 1 } },
+            { name: 'MA10', type: 'line', data: ma10, smooth: true, showSymbol: false, lineStyle: { width: 1 } },
+            { name: 'MA20', type: 'line', data: ma20, smooth: true, showSymbol: false, lineStyle: { width: 1 } }
+        )
+    } else if (chartConfig.value.main === 'BOLL') {
+        const boll = calculateBOLL(data, 20, 2)
+        option.series.push(
+            { name: 'UPPER', type: 'line', data: boll.upper, smooth: true, showSymbol: false, lineStyle: { width: 1, opacity: 0.5 } },
+            { name: 'MID', type: 'line', data: boll.mid, smooth: true, showSymbol: false, lineStyle: { width: 1, opacity: 0.5 } },
+            { name: 'LOWER', type: 'line', data: boll.lower, smooth: true, showSymbol: false, lineStyle: { width: 1, opacity: 0.5 } }
+        )
+    }
+
+    // --- Sub Indicator ---
+    if (chartConfig.value.sub === 'MACD') {
+        const macd = calculateMACD(data)
+        const barData = macd.macd.map(v => ({
+            value: v,
+            itemStyle: { color: v >= 0 ? '#ff4d4f' : '#52c41a' }
+        }))
+        option.series.push(
+            { name: 'DIF', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: macd.diff, showSymbol: false, lineStyle: { width: 1 } },
+            { name: 'DEA', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: macd.dea, showSymbol: false, lineStyle: { width: 1 } },
+            { name: 'MACD', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: barData }
+        )
+    } else if (chartConfig.value.sub === 'KDJ') {
+        const kdj = calculateKDJ(data)
+        option.series.push(
+            { name: 'K', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: kdj.k, showSymbol: false, lineStyle: { width: 1, color: '#ffec3d' } },
+            { name: 'D', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: kdj.d, showSymbol: false, lineStyle: { width: 1, color: '#36cfc9' } },
+            { name: 'J', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: kdj.j, showSymbol: false, lineStyle: { width: 1, color: '#ff4d4f' } }
+        )
+    } else {
+        // Default VOL
+        const vols = data.map(d => ({
+            value: Number(d[5]),
+            itemStyle: { color: Number(d[2]) >= Number(d[1]) ? '#ff4d4f' : '#52c41a' }
+        }))
+        option.series.push({ name: 'Volume', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: vols })
+    }
+
+    chartCtrl.setOption(option, true)
+}
+
+const riskKeyMap = {
+    market: '市场风险',
+    valuation: '估值风险',
+    financial: '财务风险',
+    sentiment: '情绪风险',
+    liquidity: '流动性'
+}
+
+const getRiskLabel = (key) => riskKeyMap[key] || key
+
+// --- Interactions ---
+const handleSearch = async () => {
+    if (!searchInput.value) return
+
+    const stock = await searchAndAddStock(searchInput.value)
+    if (stock) {
+        await switchStock(stock.code)
+    } else {
+        alert('未找到该股票，请输入正确的6位代码')
+    }
+    searchInput.value = ''
+}
+
+// --- Helpers ---
+const formatNum = (v) => typeof v === 'number' ? v.toFixed(2) : '--'
+const getDeltaClass = (curr, pre) => {
+    if (!curr || !pre) return ''
+    return curr >= pre ? 'text-up' : 'text-down'
+}
+const getPercent = (curr, pre) => {
+    if (!curr || !pre) return '0.00%'
+    const p = ((curr - pre) / pre) * 100
+    return (p > 0 ? '+' : '') + p.toFixed(2) + '%'
+}
+
+const formatAnalysis = (text) => {
+    if (!text) return ''
+    // 1. 尝试按数字列表分割 (1. xxx 2. xxx)
+    let formatted = text.replace(/(\d+\.\s*)/g, '<br/><br/><strong style="color:#e0e0e0">$1</strong>')
+    // 2. 尝试按关键词分割
+    formatted = formatted.replace(/(但是|然而|风险点|优势|总结|建议|关注)/g, '<span style="color:#1890ff">$1</span>')
+    // 3. 处理首行
+    if (formatted.startsWith('<br/><br/>')) formatted = formatted.substring(10)
+    return formatted
+}
+
+const getPL = (stock) => {
+    if (!stock.cost) return null
+    return (stock.price - stock.cost) * stock.amount
+}
+const getPLPercent = (stock) => {
+    if (!stock.cost) return null
+    return ((stock.price - stock.cost) / stock.cost) * 100
+}
+
 </script>
 
-<style scoped>
-/* 样式保持不变 */
-.trader-dashboard { display: flex; width: 100vw; height: 100vh; background: #000; color: #ccc; font-family: -apple-system, sans-serif; overflow: hidden; }
+<template>
+    <div class="terminal-layout">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="logo">M</div>
+                <div class="title">MOLICA <span class="tag">QUANT</span></div>
+            </div>
 
-/* --- 侧边栏样式 --- */
+            <div class="nav-tabs">
+                <div class="tab" :class="{active: listTab === 'watchlist'}" @click="listTab = 'watchlist'">自选监控</div>
+                <div class="tab" :class="{active: listTab === 'holdings'}" @click="listTab = 'holdings'">持仓组合</div>
+            </div>
+
+            <div class="stock-list">
+                <div v-for="stock in (listTab === 'watchlist' ? watchlist : holdings)" :key="stock.code" class="stock-item" :class="{ active: currentCode === stock.code }" @click="switchStock(stock.code)">
+                    <button class="delete-btn" @click.stop="removeStock(stock.code, listTab)">×</button>
+                    <div class="row header">
+                        <span class="name">{{ stock.name }}</span>
+                        <span class="price" :class="getDeltaClass(stock.price, stock.preClose)">
+                            {{ formatNum(stock.price) }}
+                        </span>
+                    </div>
+                    <!-- Watchlist Meta -->
+                    <div v-if="listTab === 'watchlist'" class="row meta">
+                        <span class="code">{{ stock.code }}</span>
+                        <span class="change" :class="getDeltaClass(stock.price, stock.preClose)">
+                            {{ getPercent(stock.price, stock.preClose) }}
+                        </span>
+                    </div>
+                    <!-- Holdings Meta (P/L) -->
+                    <div v-else class="row meta">
+                        <span class="code" style="font-size: 10px; color: #666">持仓:{{ stock.amount }}</span>
+                        <span class="change" :class="stock.price >= stock.cost ? 'text-up' : 'text-down'">
+                            {{ getPL(stock) > 0 ? '+' : '' }}{{ getPL(stock)?.toFixed(0) }} / {{ getPLPercent(stock)?.toFixed(2) }}%
+                        </span>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main Content -->
+        <main class="workspace">
+            <!-- Header -->
+            <header class="top-bar">
+                <div class="market-badge" v-if="marketStatus" :class="marketStatus.toLowerCase()">
+                    <span class="dot"></span>
+                    <span class="text">{{ statusMap[marketStatus]?.text || 'OFFLINE' }}</span>
+                </div>
+                <div class="stock-display">
+                    <h1 v-if="currentStock">
+                        {{ currentStock.code }} <span :class="getDeltaClass(currentStock.price, currentStock.preClose)">{{ currentStock.name }}</span>
+                    </h1>
+                    <h1 v-else class="placeholder">请选择资产</h1>
+                </div>
+
+                <div class="controls">
+                    <div class="period-selector">
+                        <button :class="{active: activePeriod === 'min'}" @click="activePeriod = 'min'">分时</button>
+                        <button :class="{active: activePeriod === 'day'}" @click="activePeriod = 'day'">日K</button>
+                        <button :class="{active: activePeriod === 'week'}" @click="activePeriod = 'week'">周K</button>
+                    </div>
+                    <button class="ai-btn" @click="startAIAnalysis">
+                        <span class="icon">⚡</span> 风险扫描
+                    </button>
+                    <button class="ai-btn" style="background: #2a1215; border-color: #5c0011; color: #ffccc7;" @click="openPositionEdit">
+                        <span class="icon">📝</span> 记账
+                    </button>
+                    <div class="search-wrap">
+                        <input v-model="searchInput" @keyup.enter="handleSearch" placeholder="搜索股票代码/名称..." />
+                    </div>
+                </div>
+            </header>
+
+            <!-- Chart Toolbar (New Feature B) -->
+            <div class="chart-toolbar" v-if="activePeriod !== 'min'">
+                <div class="group">
+                    <span class="label">主图:</span>
+                    <button :class="{active: chartConfig.main === 'MA'}" @click="chartConfig.main = 'MA'">MA</button>
+                    <button :class="{active: chartConfig.main === 'BOLL'}" @click="chartConfig.main = 'BOLL'">BOLL</button>
+                    <button :class="{active: chartConfig.main === 'NONE'}" @click="chartConfig.main = 'NONE'">隐藏</button>
+                </div>
+                <div class="group">
+                    <span class="label">副图:</span>
+                    <button :class="{active: chartConfig.sub === 'VOL'}" @click="chartConfig.sub = 'VOL'">VOL</button>
+                    <button :class="{active: chartConfig.sub === 'MACD'}" @click="chartConfig.sub = 'MACD'">MACD</button>
+                    <button :class="{active: chartConfig.sub === 'KDJ'}" @click="chartConfig.sub = 'KDJ'">KDJ</button>
+                </div>
+            </div>
+
+            <!-- Chart Container -->
+            <div class="chart-wrapper">
+                <div ref="chartRef" class="chart-canvas"></div>
+            </div> <!-- Context Panel -->
+            <div class="context-panel">
+                <div class="panel-section">
+                    <h3>市场深度 (MARKET DEPTH)</h3>
+                    <div class="empty-state">实时数据流已连接</div>
+                </div>
+                <div class="panel-section">
+                    <h3>AI 决策信号</h3>
+                    <div class="signal-tag" :class="aiReport?.suggestion === '买入' ? 'buy' : 'neutral'">
+                        {{ aiReport ? aiReport.suggestion : '等待指令' }}
+                    </div>
+                </div>
+                <!-- Strategies Signal Panel -->
+                <StrategyRadar :signal="t0Signal" style="border-left: 1px solid #333;" v-if="t0Signal" />
+            </div>
+        </main> <!-- AI Risk Analysis Modal -->
+        <div v-if="showAIModal" class="modal-overlay" @click.self="showAIModal = false">
+            <div class="modal-content glass-effect">
+                <div class="modal-header">
+                    <h2>智能风险评估终端 (RISK ASSESSMENT)</h2>
+                    <button class="close-btn" @click="showAIModal = false">×</button>
+                </div>
+
+                <div v-if="isAnalyzing" class="loading-state">
+                    <div class="scanner"></div>
+                    <p>正在扫描全维市场数据...</p>
+                    <p class="sub-text">深度整合：基本面 · 技术面 · 舆情因子计算中</p>
+                </div>
+
+                <div v-else-if="aiReport" class="report-content">
+                    <div class="score-card">
+                        <div class="score-circle" :style="{ '--score': aiReport.score }">
+                            <span class="score-val">{{ aiReport.score }}</span>
+                            <span class="score-label">综合评分</span>
+                        </div>
+                        <div class="main-verdict">
+                            <div class="risk-badge" :class="aiReport.riskLevel === '高风险' ? 'risk-high' : 'risk-low'">
+                                {{ aiReport.riskLevel }}
+                            </div>
+                            <h3>{{ aiReport.suggestion }} <span class="confidence">信心指数: {{ aiReport.confidence }}</span></h3>
+                            <p class="summary">{{ aiReport.summary }}</p>
+                        </div>
+                    </div>
+
+                    <div class="risk-grid">
+                        <div class="risk-item" v-for="(val, key) in aiReport.riskFactors" :key="key">
+                            <label>{{ getRiskLabel(key) }}</label>
+                            <div class="progress-bar">
+                                <div class="fill" :style="{ width: val * 10 + '%', background: val > 7 ? '#ff4d4f' : '#1890ff' }"></div>
+                            </div>
+                            <span class="val">{{ val }}/10</span>
+                        </div>
+                    </div>
+
+                    <div v-if="aiReport.negativeAlerts.length > 0" class="alert-box">
+                        <h4>⚠️ 重大风险预警 (NEGATIVE ALERTS)</h4>
+                        <ul>
+                            <li v-for="alert in aiReport.negativeAlerts" :key="alert">{{ alert }}</li>
+                        </ul>
+                    </div>
+
+                    <div class="analysis-text">
+                        <div class="box">
+                            <h4>基本面深度分析 (杜邦视角)</h4>
+                            <div class="text-content" v-html="formatAnalysis(aiReport.fundamentalAnalysis)"></div>
+                        </div>
+                        <div class="box">
+                            <h4>技术面趋势研判</h4>
+                            <div class="text-content" v-html="formatAnalysis(aiReport.technicalAnalysis)"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Position Edit Modal -->
+        <div v-if="showPositionModal" class="modal-overlay" @click.self="showPositionModal = false">
+            <div class="modal-content glass-effect" style="width: 400px; height: auto;">
+                <div class="modal-header">
+                    <h2>持仓录入 (POSITION ENTRY)</h2>
+                    <button class="close-btn" @click="showPositionModal = false">×</button>
+                </div>
+                <div class="form-content" style="padding: 30px;">
+                    <div class="form-item">
+                        <label>股票名称</label>
+                        <div class="static-val">{{ positionForm.name }} ({{ positionForm.code }})</div>
+                    </div>
+                    <div class="form-item">
+                        <label>成本均价 (Avg Cost)</label>
+                        <input type="number" v-model="positionForm.cost" placeholder="输入成本价" />
+                    </div>
+                    <div class="form-item">
+                        <label>持仓数量 (Amount)</label>
+                        <input type="number" v-model="positionForm.amount" placeholder="输入股数" />
+                    </div>
+                    <div class="form-actions" style="margin-top: 20px; text-align: right;">
+                        <button class="cancel-btn" @click="showPositionModal = false">取消</button>
+                        <button class="save-btn" @click="savePosition">确认录入</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</template>
+
+<style scoped>
+/* AESTHETIC: Cyberpunk / Bloomberg Terminal / High Contrast */
+:root {
+    --bg-dark: #000000;
+    --bg-panel: #141414;
+    --border: #333;
+    --text-main: #e0e0e0;
+    --text-dim: #888;
+    --color-up: #ff4d4f;
+    --color-down: #52c41a;
+    --accent: #1890ff;
+}
+
+/* Global Scrollbar Hiding */
+::-webkit-scrollbar {
+    display: none;
+}
+* {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+}
+
+.terminal-layout {
+    display: flex;
+    height: 100vh;
+    width: 100vw;
+    background: #000;
+    color: #e0e0e0;
+    font-family: "SF Mono", "Roboto Mono", Consolas, monospace;
+    overflow: hidden;
+}
+
+/* Sidebar */
 .sidebar {
-  width: 240px;
-  background: #121212;
-  border-right: 1px solid #1f1f1f;
-  display: flex;
-  flex-direction: column;
-  user-select: none;
+    width: 300px;
+    border-right: 1px solid #333;
+    display: flex;
+    flex-direction: column;
+    background: #0a0a0a;
 }
 .brand {
-  height: 50px;
-  padding: 0 16px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border-bottom: 1px solid #1f1f1f;
-  background: #161616;
+    padding: 20px;
+    border-bottom: 1px solid #333;
+    display: flex;
+    align-items: center;
+    gap: 12px;
 }
-.logo-box {
-  width: 24px; height: 24px;
-  background: linear-gradient(135deg, #F44336, #D32F2F);
-  color: #fff;
-  border-radius: 6px;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 14px;
-  box-shadow: 0 2px 8px rgba(244, 67, 54, 0.3);
+.brand .logo {
+    width: 24px;
+    height: 24px;
+    background: #e0e0e0;
+    color: #000;
+    font-weight: bold;
+    display: flex;
+    align-items: center;
+    justify-content: center;
 }
-.brand-text { font-size: 14px; font-weight: 700; color: #e0e0e0; letter-spacing: 0.5px; }
-.version { font-size: 9px; background: #333; padding: 1px 4px; border-radius: 3px; color: #888; margin-left: 4px; font-weight: normal; }
+.brand .tag {
+    font-size: 10px;
+    background: #333;
+    padding: 2px 4px;
+    border-radius: 2px;
+    margin-left: 8px;
+}
 
-.tab-container { padding: 12px 12px 0 12px; background: #121212; }
-.tab-group { display: flex; background: #1e1e1e; border-radius: 6px; padding: 3px; border: 1px solid #2a2a2a; }
-.tab-item { flex: 1; text-align: center; padding: 6px 0; font-size: 12px; cursor: pointer; color: #666; border-radius: 4px; transition: all 0.2s ease; }
-.tab-item:hover { color: #999; }
-.tab-item.active { color: #fff; background: #333; font-weight: 600; box-shadow: 0 2px 4px rgba(0,0,0,0.2); }
+.nav-tabs {
+    display: flex;
+    border-bottom: 1px solid #333;
+}
+.nav-tabs .tab {
+    flex: 1;
+    text-align: center;
+    padding: 12px;
+    font-size: 12px;
+    cursor: pointer;
+    color: #666;
+    transition: all 0.2s;
+}
+.nav-tabs .tab:hover {
+    background: #1a1a1a;
+}
+.nav-tabs .tab.active {
+    color: #fff;
+    border-bottom: 2px solid #fff;
+    background: #141414;
+}
 
-.stock-list { flex: 1; overflow-y: auto; padding-top: 8px; }
-.stock-item { position: relative; padding: 10px 16px; cursor: pointer; border-bottom: 1px solid #1a1a1a; transition: background 0.2s; }
-.stock-item:hover { background: #1a1a1a; }
-.stock-item.active { background: #1e1e1e; border-right: 3px solid #F44336; }
+.stock-list {
+    flex: 1;
+    overflow-y: auto;
+}
+.stock-item {
+    position: relative;
+    padding: 12px 16px;
+    padding-right: 40px; /* 预留给滑动菜单的空间 */
+    border-bottom: 1px solid #1f1f1f;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    overflow: hidden; /* 关键：用于遮罩滑出的按钮 */
+}
+.stock-item:hover {
+    background: #1a1a1a;
+}
 
-.item-main { display: flex; flex-direction: column; gap: 4px; }
-.item-top { display: flex; justify-content: space-between; align-items: center; }
-.item-bottom { display: flex; justify-content: space-between; align-items: center; }
+/* 美学升级：滑动式删除抽屉 (Slide-out Drawer) */
+.delete-btn {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 40px; /* 按钮宽度 */
 
-.item-name { color: #eee; font-size: 14px; font-weight: 500; }
-.item-price { font-family: 'Roboto Mono', monospace; font-size: 14px; font-weight: bold; }
-.code-tag-group { display: flex; align-items: center; gap: 6px; }
-.item-code { color: #555; font-size: 11px; font-family: 'Roboto Mono', monospace; }
-.item-rate { font-size: 11px; font-family: 'Roboto Mono', monospace; opacity: 0.8; }
+    /* 默认隐藏在右侧屏幕外 */
+    transform: translateX(100%);
 
-.tag-market { font-size: 9px; padding: 0 3px; border-radius: 2px; line-height: 1.4; font-weight: 700; transform: scale(0.9); transform-origin: left center; }
-.tag-market.sh { color: #7986cb; border: 1px solid rgba(121, 134, 203, 0.3); background: rgba(26, 35, 126, 0.2); }
-.tag-market.sz { color: #ffb74d; border: 1px solid rgba(255, 183, 77, 0.3); background: rgba(230, 81, 0, 0.2); }
+    background: #1f1f1f;
+    border: none;
+    border-left: 1px solid #333; /* 分隔线 */
 
-.btn-del { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: none; background: #2a2a2a; color: #888; width: 24px; height: 24px; border-radius: 4px; cursor: pointer; display: flex; align-items: center; justify-content: center; opacity: 0; transition: all 0.2s; pointer-events: none; }
-.btn-del:hover { background: #d32f2f; color: #fff; }
-.stock-item:hover .btn-del { opacity: 1; pointer-events: auto; }
+    color: #666;
+    font-size: 20px;
+    font-weight: 300;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
 
-.empty-list { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 200px; color: #444; font-size: 12px; }
-.empty-icon { font-size: 24px; margin-bottom: 8px; opacity: 0.5; }
+    /* 丝滑的贝塞尔曲线动画 */
+    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1),
+        background-color 0.2s, color 0.2s;
+    z-index: 10;
+}
 
-/* --- 主界面样式 --- */
-.main-workspace { flex: 1; display: flex; flex-direction: column; background: #000; }
-.top-bar { height: 50px; border-bottom: 1px solid #222; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; background: #0a0a0a; }
-.search-box { display: flex; align-items: center; background: #1a1a1a; padding: 4px 10px; border-radius: 4px; border: 1px solid #333; }
-.search-box input { background: transparent; border: none; color: #fff; outline: none; margin-left: 8px; font-size: 13px; width: 120px; }
-.found-name { font-size: 12px; margin: 0 10px; color: #fff; }
-.btn-add { font-size: 12px; background: #333; border: none; color: #ccc; padding: 2px 8px; cursor: pointer; border-radius: 2px; }
-.market-info { display: flex; align-items: center; gap: 20px; }
-.system-status { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #555; background: #111; padding: 4px 8px; border-radius: 10px; border: 1px solid #222; }
-.pulse-dot { width: 6px; height: 6px; background: #444; border-radius: 50%; }
-.system-status.online { color: #00C853; border-color: #004d40; }
-.system-status.online .pulse-dot { background: #00C853; box-shadow: 0 0 5px #00C853; animation: pulse 1s infinite; }
-@keyframes pulse { 0% { opacity: 0.5; } 50% { opacity: 1; } 100% { opacity: 0.5; } }
-.btn-config { background: transparent; border: 1px solid #333; color: #666; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; transition: 0.2s; }
-.btn-config.key-active { color: #64b5f6; border-color: #1565c0; }
-.price-display { text-align: right; }
-.main-price { font-size: 18px; font-weight: bold; font-family: 'Roboto Mono', monospace; }
-.sub-price { font-size: 12px; }
-.chart-section { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.chart-header-row { display: flex; justify-content: space-between; padding: 10px 20px; background: #0a0a0a; border-bottom: 1px solid #1a1a1a; }
-.title-group { display: flex; align-items: baseline; gap: 10px; }
-.stock-title { margin: 0; font-size: 18px; color: #eee; }
-.stock-code { color: #666; font-size: 14px; }
-.signal-tag { padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: bold; color: #000; text-transform: uppercase; }
-.signal-tag.buy { background: #F44336; color: #fff; }
-.signal-tag.sell { background: #00C853; color: #fff; }
-.signal-tag.neutral { background: #444; color: #ccc; }
-.signal-tag.flash-anim { animation: flash 1s infinite; }
-@keyframes flash { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
-.monitor-bar { margin-top: 5px; font-size: 11px; color: #666; display: flex; gap: 10px; }
-.monitor-item b { font-family: monospace; }
-.red { color: #F44336; } .green { color: #00C853; }
-.chart-tabs { display: flex; gap: 2px; background: #222; padding: 2px; border-radius: 4px; }
-.chart-tabs button, .date-picker-wrapper { background: #0a0a0a; border: none; color: #888; padding: 4px 12px; cursor: pointer; font-size: 12px; position: relative; }
-.date-picker-wrapper { display: flex; align-items: center; justify-content: center; }
-.chart-tabs .active { background: #333; color: #fff; font-weight: bold; }
-.hidden-date-input { position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+/* 列表项悬停时：按钮从右侧滑入 */
+.stock-item:hover .delete-btn {
+    transform: translateX(0);
+}
 
-.chart-wrapper { flex: 1; position: relative; background: #000; }
-.chart-loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); color: #444; }
-.echart-box { width: 100%; height: 100%; }
-.ai-panel { height: 180px; display: flex; border-top: 1px solid #222; background: #0a0a0a; }
-.ai-col { padding: 15px; border-right: 1px solid #1a1a1a; flex: 1; display: flex; flex-direction: column; }
-.score-col { max-width: 140px; align-items: center; text-align: center; }
-.panel-label { font-size: 10px; color: #555; text-transform: uppercase; margin-bottom: 8px; font-weight: bold; }
-.signal-dashboard { display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.signal-ring { width: 60px; height: 60px; border-radius: 50%; border: 4px solid #333; display: flex; align-items: center; justify-content: center; background: #111; }
-.signal-ring.buy { border-color: #F44336; box-shadow: 0 0 15px rgba(244,67,54,0.2); }
-.signal-ring.sell { border-color: #00C853; box-shadow: 0 0 15px rgba(0,200,83,0.2); }
-.signal-inner { display: flex; flex-direction: column; line-height: 1; }
-.sig-act { font-size: 14px; font-weight: bold; color: #fff; }
-.sig-conf { font-size: 10px; color: #888; margin-top: 2px; }
-.source-badge { font-size: 9px; padding: 2px 4px; background: #222; color: #666; border-radius: 2px; }
-.source-badge.quant { background: #311b92; color: #b39ddb; border: 1px solid #4527a0; }
-.logic-col { flex: 1.5; }
-.panel-header-row { display: flex; justify-content: space-between; }
-.timestamp { font-size: 10px; color: #444; }
-.strategy-content { display: flex; flex-direction: column; gap: 10px; height: 100%; }
-.main-reason { font-size: 13px; line-height: 1.4; color: #ddd; }
-.main-reason.quant-reason { color: #ffe082; text-shadow: 0 0 2px #ff6f00; }
-.risk-grid { display: flex; gap: 10px; margin-top: auto; }
-.risk-item { background: #161616; padding: 6px 10px; border-radius: 4px; border: 1px solid #222; flex: 1; display: flex; flex-direction: column; }
-.risk-item .lbl { font-size: 9px; color: #666; margin-bottom: 2px; }
-.risk-item .val { font-size: 13px; color: #fff; font-family: monospace; font-weight: bold; }
-.news-col { flex: 1; }
-.sentiment-row { display: flex; align-items: center; gap: 8px; font-size: 11px; margin-bottom: 8px; }
-.bar-bg { flex: 1; height: 4px; background: #222; border-radius: 2px; overflow: hidden; }
-.bar-fill { height: 100%; transition: width 0.5s; }
-.concept-cloud { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
-.c-tag { font-size: 9px; padding: 2px 4px; background: #1a1a1a; color: #29b6f6; border-radius: 2px; }
-.news-item { font-size: 12px; margin-bottom: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.news-item a { color: #888; text-decoration: none; }
-.news-item a:hover { color: #ccc; }
-.modal-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 100; display: flex; justify-content: center; align-items: center; }
-.modal-content { background: #1a1a1a; padding: 20px; width: 300px; border-radius: 8px; border: 1px solid #333; }
-.modal-content h3 { margin: 0 0 10px 0; color: #fff; font-size: 16px; }
-.modal-content p { font-size: 12px; color: #888; margin-bottom: 15px; }
-.api-input { width: 100%; background: #000; border: 1px solid #333; color: #fff; padding: 8px; margin-bottom: 15px; border-radius: 4px; }
-.modal-actions { display: flex; gap: 10px; }
-.modal-actions button { flex: 1; padding: 6px; cursor: pointer; border: none; border-radius: 4px; font-size: 12px; font-weight: bold; }
-.modal-actions button:first-child { background: #2196F3; color: #fff; }
-.modal-actions .cancel { background: #333; color: #ccc; }
-.custom-scroll { overflow-y: auto; }
-.custom-scroll::-webkit-scrollbar { width: 4px; }
-.custom-scroll::-webkit-scrollbar-thumb { background: #333; border-radius: 2px; }
+/* 按钮悬停时：红色警示状态 */
+.delete-btn:hover {
+    background: #4a1215; /* 深红背景 */
+    color: #ff4d4f; /* 亮红图标 */
+    box-shadow: inset 4px 0 10px rgba(0, 0, 0, 0.5); /* 内部阴影增加深度 */
+}
+.delete-btn:active {
+    background: #ff4d4f;
+    color: #000;
+}
+
+.stock-item.active {
+    background: #262626;
+    border-left: 2px solid #fff;
+}
+.stock-item .row {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 4px;
+}
+.stock-item .name {
+    font-weight: 500;
+    font-size: 14px;
+}
+.stock-item .code {
+    font-size: 12px;
+    color: #666;
+}
+.stock-item .change {
+    font-size: 12px;
+}
+
+/* Main Workspace */
+.workspace {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+.top-bar {
+    height: 64px;
+    border-bottom: 1px solid #333;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 24px;
+    background: #0a0a0a;
+}
+.stock-display h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 400;
+    letter-spacing: 1px;
+}
+.stock-display .placeholder {
+    color: #666;
+}
+
+.controls {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+}
+.period-selector {
+    display: flex;
+    border: 1px solid #333;
+    border-radius: 2px;
+}
+.period-selector button {
+    background: transparent;
+    border: none;
+    color: #666;
+    padding: 6px 12px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+}
+.period-selector button:hover {
+    color: #fff;
+}
+.period-selector button.active {
+    background: #333;
+    color: #fff;
+}
+.search-wrap input {
+    background: #141414;
+    border: 1px solid #333;
+    padding: 6px 12px;
+    color: #fff;
+    font-family: inherit;
+    font-size: 12px;
+    width: 160px;
+    outline: none;
+}
+.search-wrap input:focus {
+    border-color: #666;
+}
+
+/* Chart */
+.chart-wrapper {
+    flex: 3;
+    background: #141414;
+    position: relative;
+    border-bottom: 1px solid #333;
+}
+.chart-canvas {
+    width: 100%;
+    height: 100%;
+}
+
+/* Context Panel */
+.context-panel {
+    flex: 1;
+    display: flex;
+    background: #000;
+}
+.panel-section {
+    flex: 1;
+    border-right: 1px solid #333;
+    padding: 16px;
+}
+.panel-section h3 {
+    margin: 0 0 12px 0;
+    font-size: 12px;
+    color: #666;
+    font-weight: normal;
+}
+.empty-state {
+    color: #444;
+    font-size: 12px;
+    border: 1px dashed #333;
+    padding: 20px;
+    text-align: center;
+}
+
+/* Text Colors */
+.text-up {
+    color: #ff4d4f !important;
+}
+.text-down {
+    color: #52c41a !important;
+}
+
+/* AI Analysis Button */
+.ai-btn {
+    background: #1f1f1f;
+    border: 1px solid #333;
+    color: #e0e0e0;
+    padding: 0 16px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.3s;
+    margin-right: 12px;
+}
+.ai-btn:hover {
+    background: #333;
+    border-color: #1890ff;
+    color: #1890ff;
+    box-shadow: 0 0 10px rgba(24, 144, 255, 0.2);
+}
+
+/* Modal Styles */
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    background: rgba(0, 0, 0, 0.8);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+}
+.modal-content {
+    width: 900px;
+    max-width: 95vw;
+    max-height: 90vh;
+    overflow-y: auto;
+    background: #141414;
+    border: 1px solid #333;
+    box-shadow: 0 0 40px rgba(0, 0, 0, 0.8);
+    animation: slideIn 0.3s ease-out;
+}
+@keyframes slideIn {
+    from {
+        transform: translateY(20px);
+        opacity: 0;
+    }
+    to {
+        transform: translateY(0);
+        opacity: 1;
+    }
+}
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px;
+    border-bottom: 1px solid #333;
+    background: rgba(31, 31, 31, 0.95); /* 半透明背景 */
+    position: sticky; /* 粘性定位 */
+    top: 0;
+    z-index: 10;
+    backdrop-filter: blur(10px); /* 毛玻璃增强 */
+}
+.modal-header h2 {
+    margin: 0;
+    font-size: 16px;
+    color: #1890ff;
+    letter-spacing: 1px;
+}
+.close-btn {
+    background: none;
+    border: none;
+    color: #666;
+    font-size: 24px;
+    cursor: pointer;
+}
+.close-btn:hover {
+    color: #fff;
+}
+
+.loading-state {
+    padding: 60px;
+    text-align: center;
+    color: #666;
+}
+.scanner {
+    width: 100%;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, #1890ff, transparent);
+    animation: scan 1.5s infinite;
+    margin-bottom: 20px;
+}
+
+/* T+0 Signal Styles */
+.t0-active-box {
+    background: rgba(255, 255, 255, 0.05);
+    padding: 10px;
+    border-radius: 4px;
+    border: 1px solid #444;
+}
+.t0-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 2px;
+    font-size: 12px;
+    font-weight: bold;
+    color: #000;
+    margin-bottom: 6px;
+}
+.bg-red {
+    background: #ff4d4f;
+}
+.bg-green {
+    background: #52c41a;
+}
+.t0-reason {
+    color: #fff;
+    font-size: 13px;
+    margin-bottom: 4px;
+}
+.t0-conf {
+    color: #666;
+    font-size: 10px;
+    font-family: "Consolas", monospace;
+}
+.t0-hold {
+    color: #666;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 0;
+}
+.pulse {
+    color: #52c41a;
+    animation: pulse 2s infinite;
+}
+@keyframes pulse {
+    0% {
+        opacity: 0.5;
+    }
+    50% {
+        opacity: 1;
+    }
+    100% {
+        opacity: 0.5;
+    }
+}
+
+.report-content {
+    padding: 30px;
+}
+
+/* Score Card */
+.score-card {
+    display: flex;
+    align-items: center;
+    gap: 30px;
+    margin-bottom: 30px;
+    padding: 20px;
+    background: #1f1f1f;
+    border: 1px solid #333;
+}
+.score-circle {
+    flex-shrink: 0; /* 防止被挤压 */
+    width: 80px;
+    height: 80px;
+    border-radius: 50%;
+    border: 4px solid #333;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    border-top-color: #1890ff;
+    border-right-color: #1890ff;
+    background: radial-gradient(circle, #1f1f1f 0%, #000 100%);
+    box-shadow: 0 0 15px rgba(24, 144, 255, 0.2);
+}
+.score-val {
+    font-size: 24px;
+    font-weight: bold;
+    color: #fff;
+    text-shadow: 0 0 5px #1890ff;
+}
+.score-label {
+    font-size: 10px;
+    color: #666;
+}
+
+.main-verdict {
+    flex: 1;
+    min-width: 0;
+} /* 确保文字区域可以收缩 */
+.main-verdict h3 {
+    font-size: 24px;
+    margin: 0 0 8px 0;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.confidence {
+    font-size: 12px;
+    font-weight: normal;
+    color: #666;
+    margin-left: 10px;
+}
+.summary {
+    color: #aaa;
+    font-size: 14px;
+    margin: 0;
+    line-height: 1.5;
+}
+.risk-badge {
+    display: inline-block;
+    padding: 4px 8px;
+    font-size: 12px;
+    margin-bottom: 8px;
+    background: #333;
+    border-radius: 2px;
+}
+.risk-high {
+    background: rgba(92, 0, 17, 0.8);
+    color: #ff4d4f;
+    border: 1px solid #ff4d4f;
+}
+.risk-low {
+    background: rgba(19, 82, 0, 0.8);
+    color: #52c41a;
+    border: 1px solid #52c41a;
+}
+
+/* Risk Grid */
+.risk-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 15px;
+    margin-bottom: 30px;
+    background: #1a1a1a;
+    padding: 15px;
+    border-radius: 4px;
+}
+.risk-item label {
+    display: block;
+    font-size: 10px;
+    color: #888;
+    margin-bottom: 6px;
+}
+.progress-bar {
+    height: 6px;
+    background: #333;
+    margin-bottom: 4px;
+    border-radius: 3px;
+    overflow: hidden;
+}
+.progress-bar .fill {
+    height: 100%;
+    transition: width 0.5s;
+    border-radius: 3px;
+}
+.risk-item .val {
+    font-size: 12px;
+    color: #ccc;
+    font-family: "Roboto Mono", monospace;
+}
+
+/* Analysis Text */
+.analysis-text {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+}
+.box {
+    background: #0a0a0a;
+    padding: 20px;
+    border: 1px solid #333;
+    border-radius: 4px;
+}
+.box:hover {
+    border-color: #555;
+}
+.box h4 {
+    margin: 0 0 12px 0;
+    font-size: 13px;
+    color: #1890ff;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    border-bottom: 1px dashed #333;
+    padding-bottom: 8px;
+}
+.text-content {
+    font-size: 13px;
+    line-height: 1.8;
+    color: #ccc;
+    text-align: justify;
+}
+
+.alert-box {
+    margin-bottom: 20px;
+    padding: 15px;
+    background: #2a1215;
+    border-left: 3px solid #ff4d4f;
+}
+.alert-box h4 {
+    color: #ff4d4f;
+    margin: 0 0 10px 0;
+    font-size: 14px;
+}
+.alert-box ul {
+    margin: 0;
+    padding-left: 20px;
+    color: #ffccc7;
+    font-size: 13px;
+}
+
+/* Chart Toolbar */
+.chart-toolbar {
+    height: 32px;
+    background: #0f0f0f;
+    border-bottom: 1px solid #222;
+    display: flex;
+    align-items: center;
+    padding: 0 16px;
+    gap: 20px;
+}
+.chart-toolbar .group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.chart-toolbar .label {
+    font-size: 10px;
+    color: #666;
+    margin-right: 4px;
+}
+.chart-toolbar button {
+    background: transparent;
+    border: 1px solid #333;
+    color: #666;
+    font-size: 10px;
+    padding: 2px 8px;
+    cursor: pointer;
+    border-radius: 2px;
+}
+.chart-toolbar button:hover {
+    color: #fff;
+    border-color: #666;
+}
+.chart-toolbar button.active {
+    background: #333;
+    color: #1890ff;
+    border-color: #1890ff;
+}
+
+/* --- Mobile Responsiveness (Feature C) --- */
+@media (max-width: 768px) {
+    .terminal-layout {
+        flex-direction: column;
+    }
+
+    .sidebar {
+        width: 100%;
+        height: auto;
+        max-height: 200px; /* Collapsed sidebar initially? Or just smaller list */
+        border-right: none;
+        border-bottom: 1px solid #333;
+    }
+    .brand {
+        padding: 10px;
+    }
+    .stock-list {
+        display: none; /* Hide list on mobile to save space, maybe add toggle later */
+    }
+
+    .top-bar {
+        padding: 0 12px;
+        height: auto;
+        flex-wrap: wrap;
+        padding-bottom: 8px;
+    }
+    .stock-display h1 {
+        font-size: 14px;
+        margin: 8px 0;
+    }
+
+    .controls {
+        width: 100%;
+        justify-content: space-between;
+    }
+    .period-selector button {
+        padding: 4px 8px;
+    }
+    .search-wrap input {
+        width: 100px;
+    }
+
+    .context-panel {
+        flex-direction: column;
+        height: auto;
+    }
+    .panel-section {
+        border-right: none;
+        border-bottom: 1px solid #333;
+    }
+
+    /* Modal Adjustment */
+    .modal-content {
+        width: 100%;
+        height: 100%;
+        max-height: 100vh;
+        border-radius: 0;
+    }
+    .score-card {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 15px;
+    }
+    .risk-grid {
+        grid-template-columns: 1fr;
+        gap: 8px;
+    }
+    .analysis-text {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* Form Styles */
+.form-item {
+    margin-bottom: 20px;
+}
+.form-item label {
+    display: block;
+    color: #666;
+    font-size: 12px;
+    margin-bottom: 8px;
+}
+.form-item input {
+    width: 100%;
+    background: #000;
+    border: 1px solid #333;
+    padding: 8px;
+    color: #fff;
+    font-family: inherit;
+}
+.form-item .static-val {
+    color: #1890ff;
+    font-weight: bold;
+}
+.save-btn {
+    background: #1890ff;
+    color: #fff;
+    border: none;
+    padding: 8px 16px;
+    cursor: pointer;
+    font-size: 12px;
+}
+.cancel-btn {
+    background: transparent;
+    color: #666;
+    border: none;
+    padding: 8px 16px;
+    cursor: pointer;
+    font-size: 12px;
+    margin-right: 10px;
+}
+.save-btn:hover {
+    background: #40a9ff;
+}
+.cancel-btn:hover {
+    color: #fff;
+}
+
+/* Market Status Badge */
+.market-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+    border-radius: 2px;
+    font-size: 10px; /* Monospace-like tech look */
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    font-weight: 700;
+    margin-right: 20px;
+    background: #0a0a0a;
+    border: 1px solid #333;
+    height: 32px;
+    letter-spacing: 0.5px;
+}
+.market-badge .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 1px; /* Square dot for tech feel */
+    background: #666;
+}
+.market-badge.trading .dot {
+    background: #52c41a;
+    box-shadow: 0 0 10px #52c41a;
+    animation: blink 1s steps(2) infinite;
+}
+.market-badge.trading {
+    border-color: #52c41a;
+    color: #52c41a;
+    background: rgba(82, 196, 26, 0.05);
+}
+
+.market-badge.pre .dot {
+    background: #faad14;
+}
+.market-badge.pre {
+    border-color: #faad14;
+    color: #faad14;
+    background: rgba(250, 173, 20, 0.05);
+}
+
+.market-badge.break .dot {
+    background: #1890ff;
+}
+.market-badge.break {
+    border-color: #1890ff;
+    color: #1890ff;
+    background: rgba(24, 144, 255, 0.05);
+}
+
+.market-badge.closed .dot {
+    background: #434343;
+}
+.market-badge.closed {
+    border-color: #434343;
+    color: #666;
+}
+
+@keyframes blink {
+    0% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.3;
+    }
+    100% {
+        opacity: 1;
+    }
+}
 </style>

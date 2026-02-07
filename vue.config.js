@@ -13,7 +13,14 @@ module.exports = defineConfig({
     transpileDependencies: true,
     lintOnSave: false,
     devServer: {
+        host: '0.0.0.0',
         port: 8080,
+            client: {
+      webSocketURL: 'ws://0.0.0.0:8080/ws',
+    },
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+    },
         proxy: {
             // 1. 日K线接口 (历史数据服务器)
             "/api-kline": {
