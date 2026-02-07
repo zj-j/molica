@@ -6,6 +6,8 @@ import { analyzeRisksWithLLM } from '@/services/aiService'
 import { fetchStockDetails, fetchStockNews, fetchStockConcepts, fetchMarketIndices, fetchGlobalIndices } from '@/services/stockApi'
 import { calculateMA, calculateMACD, calculateBOLL, calculateKDJ } from '@/utils/indicators'
 import { StrategyEngine } from '@/services/strategyEngine'
+import OrderBook from './terminal/OrderBook.vue'
+import SignalDashboard from './terminal/SignalDashboard.vue'
 
 // --- State Management ---
 const chartRef = ref(null)
@@ -14,14 +16,6 @@ const listTab = ref('watchlist')
 const searchInput = ref('')
 // const showConfig = ref(false); // Unused
 
-// Computed for Depth Visualization
-const maxDepthVol = computed(() => {
-    if (!orderBook.value) return 1
-    let max = 0
-    if (orderBook.value.asks) orderBook.value.asks.forEach(a => max = Math.max(max, a.v))
-    if (orderBook.value.bids) orderBook.value.bids.forEach(b => max = Math.max(max, b.v))
-    return max > 0 ? max : 1
-})
 
 // Chart Indicators Config
 const chartConfig = ref({
@@ -139,9 +133,56 @@ onUnmounted(() => {
 
 const startAIAnalysis = async () => {
     if (!currentStock.value) return
+    const curPrice = currentStock.value.price
 
     showAIModal.value = true
-    if (aiReport.value && aiReport.value.code === currentCode.value) return // cache check
+
+    // 1. Local Persistence Cache Check (Smart Cache v2)
+    // Key format: MOLICA_REPORT_YYYYMMDD_CODE
+    const todayStr = new Date().toISOString().split('T')[0].replace(/-/g, '')
+    const cacheKey = `MOLICA_REPORT_${todayStr}_${currentCode.value}`
+    const cachedRaw = localStorage.getItem(cacheKey)
+
+    if (cachedRaw) {
+        try {
+            // Data Structure: { report: Object, timestamp: Number, refPrice: Number }
+            const cacheData = JSON.parse(cachedRaw)
+
+            // Validation 1: Time TTL (30 minutes)
+            const CACHE_TTL = 30 * 60 * 1000 // 30 mins
+            const isFresh = (Date.now() - (cacheData.timestamp || 0)) < CACHE_TTL
+
+            // Validation 2: Volatility Check (2%)
+            // If stored refPrice exists, check deviation
+            let isStable = true
+            if (cacheData.refPrice && curPrice) {
+                const deviation = Math.abs((curPrice - cacheData.refPrice) / cacheData.refPrice)
+                if (deviation > 0.02) isStable = false // >2% change triggers re-analysis
+            }
+
+            if (isFresh && isStable && cacheData.report) {
+                console.log("[SmartCache] Hit! Fresh & Stable.")
+                aiReport.value = cacheData.report
+                isAnalyzing.value = false
+                return
+            } else {
+                console.log(`[SmartCache] Miss. Fresh:${isFresh} Stable:${isStable}`)
+                // Expired or Volatile -> Remove old cache
+                localStorage.removeItem(cacheKey)
+            }
+        } catch (e) {
+            console.warn("Invalid cache found, re-analyzing...")
+            localStorage.removeItem(cacheKey)
+        }
+    }
+
+    if (aiReport.value && aiReport.value.code === currentCode.value) {
+        // Simple memory check, strictly speaking we should also validate this,
+        // but let's assume memory is short-term enough.
+        // Or we can just ignore memory cache if we want strict smart cache.
+        // Let's keep it for very quick toggles.
+        // return
+    }
 
     isAnalyzing.value = true
     aiReport.value = null // reset
@@ -179,6 +220,19 @@ const startAIAnalysis = async () => {
 
         const report = await analyzeRisksWithLLM(stockInfo, details, klineData.value, news, concepts, marketIndices, globalIndices)
         aiReport.value = { ...report, code: currentCode.value } // attach code for cache
+
+        // Save to LocalStorage (Smart Cache v2 format)
+        try {
+            const cachePayload = {
+                report: aiReport.value,
+                timestamp: Date.now(),
+                refPrice: currentStock.value.price
+            }
+            localStorage.setItem(cacheKey, JSON.stringify(cachePayload))
+        } catch (e) {
+            console.warn("Quota exceeded, failed to cache report")
+        }
+
     } catch (e) {
         console.error(e)
         aiReport.value = { error: true, summary: "分析失败，请稍后重试。" }
@@ -215,6 +269,13 @@ watch([klineData], async () => {
         t0Signal.value = null
     }
 }, { deep: false })
+
+// AI Report Watcher -> Render MarkLines
+watch(aiReport, () => {
+    if (activePeriod.value !== 'min') {
+        renderChart() // Redraw to show support/pressure lines in K-Line
+    }
+}, { deep: true })
 
 // --- Rendering Logic ---
 const renderChart = () => {
@@ -574,9 +635,37 @@ const renderCandleStick = () => {
                 name: 'KLine',
                 type: 'candlestick',
                 data: values,
-                itemStyle: { color: '#ff4d4f', color0: '#52c41a', borderColor: '#ff4d4f', borderColor0: '#52c41a' }
+                itemStyle: { color: '#ff4d4f', color0: '#52c41a', borderColor: '#ff4d4f', borderColor0: '#52c41a' },
+                markLine: {
+                    symbol: ['none', 'none'],
+                    label: { show: true, position: 'end', formatter: '{b}: {c}' },
+                    data: []
+                }
             }
         ]
+    }
+
+    // ★★★ AI Support/Pressure Visualization ★★★
+    // If we have AI report, populate the markLine data
+    if (aiReport.value && !aiReport.value.error) {
+        const lines = []
+        if (aiReport.value.pressurePrice) {
+            lines.push({
+                yAxis: aiReport.value.pressurePrice,
+                name: '压力位(Pressure)',
+                lineStyle: { color: '#ff3333', type: 'dashed', width: 2 }
+            })
+        }
+        if (aiReport.value.supportPrice) {
+            lines.push({
+                yAxis: aiReport.value.supportPrice,
+                name: '支撑位(Support)',
+                lineStyle: { color: '#00cc00', type: 'dashed', width: 2 }
+            })
+        }
+        if (lines.length > 0) {
+            option.series[0].markLine.data = lines
+        }
     }
 
     // --- Main Indicator Overlays ---
@@ -787,99 +876,8 @@ const getPLPercent = (stock) => {
                 <div ref="chartRef" class="chart-canvas"></div>
             </div> <!-- Context Panel -->
             <div class="context-panel">
-                <div class="panel-section depth-section">
-                    <h3>市场深度 (MARKET DEPTH)</h3>
-                    <div v-if="orderBook" class="order-book-split">
-                        <!-- Left Column: Bids (Buy) -->
-                        <div class="book-col bids-col">
-                            <div class="col-header">买盘 (Bids)</div>
-                            <div v-for="(item, i) in orderBook.bids" :key="'bid-'+i" class="book-row">
-                                <div class="depth-fill bid-bg" :style="{width: (item.v / maxDepthVol * 100) + '%'}"></div>
-                                <span class="label">买{{ i+1 }}</span>
-                                <span class="price text-up">{{ item.p > 0 ? item.p.toFixed(2) : '--' }}</span>
-                                <span class="vol">{{ item.v > 0 ? item.v : '-' }}</span>
-                            </div>
-                        </div>
-
-                        <!-- Middle Divider / Current Price -->
-                        <div class="center-axis">
-                            <div class="spread-p">{{ currentStock?.price.toFixed(2) }}</div>
-                        </div>
-
-                        <!-- Right Column: Asks (Sell) -->
-                        <div class="book-col asks-col">
-                            <div class="col-header">卖盘 (Asks)</div>
-                            <!-- Show Sell 1 at Top, Sell 5 at Bottom for standard alignment?
-                               Actually usually side-by-side means:
-                               Left: Bid 1...5
-                               Right: Ask 1...5
-                               So lowest ask (Sell 1) should be at top.
-                            -->
-                            <div v-for="(item, i) in orderBook.asks" :key="'ask-'+i" class="book-row">
-                                <div class="depth-fill ask-bg" :style="{width: (item.v / maxDepthVol * 100) + '%'}"></div>
-                                <span class="label">卖{{ i+1 }}</span>
-                                <span class="price text-down">{{ item.p > 0 ? item.p.toFixed(2) : '--' }}</span>
-                                <span class="vol">{{ item.v > 0 ? item.v : '-' }}</span>
-                            </div>
-                        </div>
-                    </div>
-                    <div v-else class="empty-state">
-                        <div class="scanner"></div>
-                        连接交易所 L2 数据流...
-                    </div>
-                </div>
-
-                <div class="panel-section signal-section">
-                    <h3>AI 决策信号 (DECISION)</h3>
-
-                    <div class="ai-dashboard">
-                        <!-- High Priority Signal -->
-                        <div v-if="t0Signal && t0Signal.action !== 'HOLD'" class="signal-card flash-alert">
-                            <div class="card-header">
-                                <span class="pulse-icon red"></span>
-                                <span class="sig-title">QUANT INTERVENTION</span>
-                            </div>
-                            <div class="main-action" :class="t0Signal.action === 'BUY' ? 'color-long' : 'color-short'">
-                                {{ t0Signal.action }}
-                            </div>
-                            <div class="sig-reason">{{ t0Signal.message }}</div>
-                            <div class="confidence-bar">
-                                <div class="fill" :style="{width: (t0Signal.confidence * 100) + '%'}"></div>
-                            </div>
-                        </div>
-
-                        <!-- Standard Verdict -->
-                        <div class="signal-card standard" v-else>
-                            <div class="card-header">
-                                <span class="pulse-icon cyan"></span>
-                                <span class="sig-title">STRATEGY ENGINE</span>
-                            </div>
-
-                            <div v-if="aiReport" class="verdict-content">
-                                <div class="main-action" :class="{
-                                     'color-long': aiReport.suggestion.includes('买') || aiReport.suggestion.includes('增'),
-                                     'color-short': aiReport.suggestion.includes('卖') || aiReport.suggestion.includes('减'),
-                                     'color-neutral': !aiReport.suggestion.includes('买') && !aiReport.suggestion.includes('卖')
-                                 }">
-                                    {{ aiReport.suggestion }}
-                                </div>
-                                <div class="conf-stat">
-                                    <span>信心指数</span>
-                                    <div class="conf-dots">
-                                        <span v-for="n in 5" :key="n" class="dot" :class="{active: n <= Math.round(parseFloat(aiReport.confidence)/20)}"></span>
-                                    </div>
-                                    <span class="val">{{ aiReport.confidence }}</span>
-                                </div>
-                                <div class="last-updated">最后更新: 刚刚</div>
-                            </div>
-
-                            <div v-else class="verdict-loading">
-                                <div class="scan-line"></div>
-                                <div class="text">DEEPSEEK R1 INFERENCING...</div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+                <OrderBook :orderBook="orderBook" :currentPrice="currentStock?.price" />
+                <SignalDashboard :t0Signal="t0Signal" :aiReport="aiReport" />
             </div>
         </main> <!-- AI Risk Analysis Modal -->
         <div v-if="showAIModal" class="modal-overlay" @click.self="showAIModal = false">
@@ -2067,262 +2065,5 @@ const getPLPercent = (stock) => {
     z-index: 3;
     background-size: 100% 2px, 3px 100%;
     pointer-events: none;
-}
-
-/* Order Book Split Layout */
-.order-book-split {
-    display: flex;
-    justify-content: space-between;
-    gap: 4px;
-    height: 100%;
-}
-.book-col {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-}
-.col-header {
-    text-align: center;
-    font-size: 10px;
-    color: #666;
-    margin-bottom: 4px;
-    text-transform: uppercase;
-    border-bottom: 1px solid #333;
-}
-.center-axis {
-    width: 0;
-    border-left: 1px dashed #333;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    position: relative;
-    margin: 0 2px;
-}
-.center-axis .spread-p {
-    position: absolute;
-    background: #000;
-    padding: 2px 4px;
-    color: #fff;
-    font-size: 11px;
-    font-weight: bold;
-    border: 1px solid #333;
-    white-space: nowrap;
-    z-index: 10;
-}
-
-.book-col .book-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    position: relative;
-    height: 20px;
-    margin-bottom: 1px;
-    font-family: "Share Tech Mono", monospace;
-    font-size: 11px;
-}
-.book-col .book-row:hover {
-    background: rgba(255, 255, 255, 0.05);
-}
-
-/* Specific styling for Left/Right columns */
-.bids-col .book-row {
-    flex-direction: row;
-}
-.asks-col .book-row {
-    flex-direction: row;
-} /* Keep consistent label direction or flip? */
-/* Actually standard is Price on Middle, Volume on Outside, or Label on Outside.
-   Let's do: Label - Price - Volume for both but optimized.
-*/
-
-.book-row .label {
-    width: 20px;
-    color: #888;
-    z-index: 2;
-    font-size: 10px;
-}
-.book-row .price {
-    flex: 1;
-    text-align: right;
-    z-index: 2;
-    font-weight: bold;
-    padding-right: 4px;
-}
-.book-row .vol {
-    width: 30px;
-    text-align: right;
-    color: #aaa;
-    z-index: 2;
-    font-size: 10px;
-}
-
-.depth-fill {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    opacity: 0.2;
-    z-index: 1;
-    transition: width 0.3s ease;
-}
-.bids-col .depth-fill {
-    right: 0;
-    background: #ff3333;
-} /* Fill from right on left col? No, usually fill from left/right depends on design. Let's fill from edge. */
-/* Let's make bars fill from left to right for both, standard bar chart */
-.depth-fill {
-    right: 0;
-}
-.ask-bg {
-    background: #00cc00;
-}
-.bid-bg {
-    background: #ff3333;
-}
-
-/* AI Dashboard Styles */
-.ai-dashboard {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    height: 100%;
-}
-.signal-card {
-    background: rgba(0, 20, 30, 0.4);
-    border: 1px solid rgba(0, 243, 255, 0.2);
-    padding: 12px;
-    position: relative;
-    overflow: hidden;
-}
-/* Flashing Alert Card */
-.signal-card.flash-alert {
-    background: rgba(255, 0, 60, 0.1);
-    border: 1px solid #ff003c;
-    animation: alert-pulse 2s infinite;
-}
-@keyframes alert-pulse {
-    0% {
-        box-shadow: 0 0 5px rgba(255, 0, 60, 0.1);
-        border-color: rgba(255, 0, 60, 0.5);
-    }
-    50% {
-        box-shadow: 0 0 15px rgba(255, 0, 60, 0.3);
-        border-color: #ff003c;
-    }
-    100% {
-        box-shadow: 0 0 5px rgba(255, 0, 60, 0.1);
-        border-color: rgba(255, 0, 60, 0.5);
-    }
-}
-
-.card-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    padding-bottom: 4px;
-}
-.sig-title {
-    font-size: 10px;
-    letter-spacing: 1px;
-    color: #888;
-    text-transform: uppercase;
-}
-.pulse-icon {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #555;
-    box-shadow: 0 0 5px currentColor;
-    animation: blink 1s infinite;
-}
-.pulse-icon.red {
-    background: #ff003c;
-    color: #ff003c;
-}
-.pulse-icon.cyan {
-    background: #00f3ff;
-    color: #00f3ff;
-}
-
-.main-action {
-    font-size: 24px;
-    font-weight: 800;
-    text-align: center;
-    margin: 8px 0;
-    letter-spacing: 2px;
-    text-shadow: 0 0 10px currentColor;
-}
-.color-long {
-    color: #ff3333;
-}
-.color-short {
-    color: #00cc00;
-}
-.color-neutral {
-    color: #aaa;
-}
-
-.sig-reason {
-    font-size: 11px;
-    color: #ccc;
-    line-height: 1.3;
-    margin-bottom: 8px;
-    text-align: center;
-}
-.confidence-bar {
-    height: 4px;
-    background: rgba(255, 255, 255, 0.1);
-    border-radius: 2px;
-    overflow: hidden;
-}
-.confidence-bar .fill {
-    height: 100%;
-    background: #ff003c;
-    box-shadow: 0 0 5px #ff003c;
-}
-
-/* Standard Verdict Styles */
-.verdict-content {
-    text-align: center;
-}
-.conf-stat {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: 8px;
-    font-size: 10px;
-    color: #888;
-    margin-top: 8px;
-}
-.conf-dots {
-    display: flex;
-    gap: 2px;
-}
-.conf-dots .dot {
-    width: 3px;
-    height: 6px;
-    background: #333;
-    transform: skewX(-20deg);
-}
-.conf-dots .dot.active {
-    background: #00f3ff;
-    box-shadow: 0 0 4px #00f3ff;
-}
-.last-updated {
-    text-align: right;
-    font-size: 9px;
-    color: #444;
-    margin-top: 8px;
-}
-
-.verdict-loading {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    height: 80px;
-    color: #555;
-    font-size: 10px;
 }
 </style>

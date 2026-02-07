@@ -125,6 +125,8 @@ export const analyzeRisksWithLLM = async (
         "summary": "简短总结(30字内)",
         "fundamentalAnalysis": "基本面分析...",
         "technicalAnalysis": "技术面分析...",
+        "supportPrice": 10.5,
+        "pressurePrice": 12.8,
         "riskFactors": {
             "market": 3,
             "valuation": 4,
@@ -235,6 +237,8 @@ const fallbackAnalysis = () => {
         summary: "AI 分析服务暂时不可用，建议检查网络或密钥。",
         fundamentalAnalysis: "无法获取基本面数据分析。",
         technicalAnalysis: "无法获取技术面数据分析。",
+        supportPrice: null,
+        pressurePrice: null,
         negativeAlerts: [],
         riskFactors: {
             market: 5,
