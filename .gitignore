@@ -55,6 +55,7 @@ pnpm-debug.log*
 .vibe/
 .windsurf/
 .zencoder/
-
+.agents/
+.github/
 # Backup files
 *.bak

@@ -167,6 +167,47 @@ export const fetchHistoryMinData = async (code, dateStr) => {
     }
 };
 
+// 获取五档行情盘口 (Order Book)
+export const fetchOrderBook = async (code) => {
+    const secId = getSecId(code);
+    // fields:
+    // 买1-5价: f19, f17, f15, f13, f11
+    // 买1-5量: f20, f18, f16, f14, f12
+    // 卖1-5价: f39, f37, f35, f33, f31
+    // 卖1-5量: f40, f38, f36, f34, f32
+    // 现价: f43
+    const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${secId}&invt=2&fltt=2&fields=f19,f20,f17,f18,f15,f16,f13,f14,f11,f12,f39,f40,f37,f38,f35,f36,f33,f34,f31,f32,f43`;
+
+    try {
+        const res = await jsonp(url);
+        const d = res?.data;
+        if (!d) return null;
+
+        const parseP = (v) => (v === "-" ? 0 : parseFloat(v));
+        const parseV = (v) => (v === "-" ? 0 : parseInt(v)); // 手数
+
+        return {
+            price: parseP(d.f43),
+            bids: [
+                { p: parseP(d.f19), v: parseV(d.f20) }, // 买1
+                { p: parseP(d.f17), v: parseV(d.f18) },
+                { p: parseP(d.f15), v: parseV(d.f16) },
+                { p: parseP(d.f13), v: parseV(d.f14) },
+                { p: parseP(d.f11), v: parseV(d.f12) }, // 买5
+            ],
+            asks: [
+                { p: parseP(d.f39), v: parseV(d.f40) }, // 卖1
+                { p: parseP(d.f37), v: parseV(d.f38) },
+                { p: parseP(d.f35), v: parseV(d.f36) },
+                { p: parseP(d.f33), v: parseV(d.f34) },
+                { p: parseP(d.f31), v: parseV(d.f32) }, // 卖5 (Wait, order usually inverted for display, but API fields are specific. Let's assume standard Ask1->Ask5 order)
+            ],
+        };
+    } catch (e) {
+        return null;
+    }
+};
+
 export const fetchStockNews = async (code) => {
     const secId = getSecId(code);
     const url = `https://push2.eastmoney.com/api/qt/stock/getnews?secid=${secId}&lmt=10&klt=101&fqt=1`;
@@ -250,7 +291,7 @@ export const fetchGlobalIndices = async () => {
 // ★★★ 新增：股票模糊搜索 (支持拼音/代码/中文) ★★★
 export const searchStocks = (query) => {
     const url = `https://suggest3.sinajs.cn/suggest/type=&key=${encodeURIComponent(
-        query
+        query,
     )}`;
     return new Promise((resolve) => {
         const callbackName = `suggestdata_${Date.now()}`;

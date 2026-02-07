@@ -3,6 +3,7 @@ import {
     fetchMinData,
     fetchKlineData,
     searchStocks,
+    fetchOrderBook,
 } from "@/services/stockApi";
 
 /**
@@ -36,7 +37,7 @@ export function useMarketData() {
                       price: 220.5,
                       preClose: 215.0,
                   },
-              ]
+              ],
     );
 
     const holdings = ref(
@@ -59,7 +60,7 @@ export function useMarketData() {
                       cost: 24.0,
                       amount: 2000,
                   },
-              ]
+              ],
     );
 
     // Persistence: Watch and Save
@@ -68,7 +69,7 @@ export function useMarketData() {
         (newVal) => {
             localStorage.setItem("molica_watchlist", JSON.stringify(newVal));
         },
-        { deep: true }
+        { deep: true },
     );
 
     watch(
@@ -76,13 +77,14 @@ export function useMarketData() {
         (newVal) => {
             localStorage.setItem("molica_holdings", JSON.stringify(newVal));
         },
-        { deep: true }
+        { deep: true },
     );
 
     const currentCode = ref("");
     const currentPeriod = ref("min"); // 当前周期
     const currentStock = ref(null);
     const klineData = ref([]); // 统一存储当前图表数据
+    const orderBook = ref(null); // 五档行情
     const marketStatus = ref("CLOSED"); // CLOSED, PRE, TRADING, BREAK
     const isPolling = ref(false);
     let pollTimer = null;
@@ -96,13 +98,13 @@ export function useMarketData() {
     // 切换股票或周期
     const switchStock = async (
         code = currentCode.value,
-        period = currentPeriod.value
+        period = currentPeriod.value,
     ) => {
         currentCode.value = code;
         currentPeriod.value = period; // 更新周期状态
 
         const stock = [...watchlist.value, ...holdings.value].find(
-            (s) => s.code === code
+            (s) => s.code === code,
         );
         if (stock) {
             currentStock.value = stock;
@@ -125,10 +127,20 @@ export function useMarketData() {
         if (!currentCode.value) return;
 
         try {
+            // Always Fetch Order Book (Real-time)
+            const book = await fetchOrderBook(currentCode.value);
+            if (book) {
+                orderBook.value = book;
+                // Also update current price immediately from book if available
+                if (currentStock.value && book.price > 0) {
+                    currentStock.value.price = book.price;
+                }
+            }
+
             if (currentPeriod.value === "min") {
                 // 1. 获取分时数据
                 const { data, prePrice } = await fetchMinData(
-                    currentCode.value
+                    currentCode.value,
                 );
 
                 // Performance Optimization: Deduplication
@@ -163,7 +175,7 @@ export function useMarketData() {
                 // 2. 获取 K线数据 (日/周/月)
                 const data = await fetchKlineData(
                     currentCode.value,
-                    currentPeriod.value
+                    currentPeriod.value,
                 );
 
                 // Performance Optimization: Deduplication
@@ -264,7 +276,7 @@ export function useMarketData() {
 
         // 查重
         const exists = [...watchlist.value, ...holdings.value].find(
-            (s) => s.code === code
+            (s) => s.code === code,
         );
         if (exists) return exists;
 
@@ -319,6 +331,7 @@ export function useMarketData() {
         currentCode,
         currentStock,
         klineData,
+        orderBook, // Exported
         marketStatus,
         isPolling,
         initMockData,
@@ -327,6 +340,6 @@ export function useMarketData() {
         stopPolling,
         searchAndAddStock,
         updateHolding,
-        removeStock, // Exported
+        removeStock,
     };
 }

@@ -8,10 +8,15 @@ import {
 // ==============================================================================
 // 配置区：DeepSeek API
 // ==============================================================================
+// 使用 VUE_APP_ 前缀的环境变量 (Vue CLI 默认支持)
+const API_KEY =
+    process.env.VUE_APP_DEEPSEEK_API_KEY ||
+    "sk-aeed7c4f00b84525b9f16bf2f47d05d6"; // Fallback to demo key if env missing
+
 const LLM_CONFIG = {
-    apiKey: "sk-aeed7c4f00b84525b9f16bf2f47d05d6",
+    apiKey: API_KEY,
     baseURL: "https://api.deepseek.com/chat/completions",
-    model: "deepseek-chat",
+    model: "deepseek-chat", // 可换 deepseek-reasoner (R1)
 };
 
 /**
@@ -31,7 +36,7 @@ export const analyzeRisksWithLLM = async (
     newsData,
     concepts = [],
     marketIndices = [],
-    globalIndices = []
+    globalIndices = [],
 ) => {
     // 1. 数据预处理
     const recentData = klineData ? klineData.slice(-20) : [];
@@ -52,8 +57,15 @@ export const analyzeRisksWithLLM = async (
     const upper = boll && boll.upper ? boll.upper[lastIdx] : null;
     const lower = boll && boll.lower ? boll.lower[lastIdx] : null;
 
+    // Detect if potential Limit Up (Simple heuristic: > 9.0%)
+    const isLimitUp = parseFloat(stockInfo.changePercent) > 9.0;
+
     let bollState = "布林带通道内 (正常波动)";
-    if (upper && lastClose > upper) bollState = "突破布林上轨 (超买警示)";
+    // 如果是涨停/强势，突破上轨是好事，不是警示
+    if (upper && lastClose > upper)
+        bollState = isLimitUp
+            ? "突破上轨 (强势主升浪)"
+            : "突破布林上轨 (超买警示)";
     if (lower && lastClose < lower) bollState = "跌破布林下轨 (超卖机会)";
 
     const technicalSummary = recentData
@@ -62,7 +74,7 @@ export const analyzeRisksWithLLM = async (
                 `日期:${d[0]} 收盘:${d[2]} 涨跌:${(
                     ((d[2] - d[1]) / d[1]) *
                     100
-                ).toFixed(2)}% 量:${d[5]}`
+                ).toFixed(2)}% 量:${d[5]}`,
         )
         .join("\n");
 
@@ -74,8 +86,8 @@ export const analyzeRisksWithLLM = async (
             .map(
                 (
                     n,
-                    i // 增加新闻条数
-                ) => `${i + 1}. [${n.date}] ${n.title}`
+                    i, // 增加新闻条数
+                ) => `${i + 1}. [${n.date}] ${n.title}`,
             )
             .join("\n");
     }
@@ -84,7 +96,9 @@ export const analyzeRisksWithLLM = async (
     const marketStr = marketIndices
         .map(
             (m) =>
-                `${m.name}:${m.changePercent > 0 ? "+" : ""}${m.changePercent}%`
+                `${m.name}:${m.changePercent > 0 ? "+" : ""}${
+                    m.changePercent
+                }%`,
         )
         .join(" | ");
     const globalStr =
@@ -94,23 +108,55 @@ export const analyzeRisksWithLLM = async (
                       (m) =>
                           `${m.name}:${m.changePercent > 0 ? "+" : ""}${
                               m.changePercent
-                          }%`
+                          }%`,
                   )
                   .join(" | ")
             : "暂无实时外围数据(假设正常波动)";
 
-    // 3. 构建超级 Prompt (Strategy Upgrade: CoT + Persona Debate)
-    const systemPrompt = `你是一位拥有20年全球视野的顶级量化风控专家。你的决策逻辑遵循 "Chain of Thought" (CoT) 模式，通过多空辩论（Bear/Bull Debate）来得出结论。绝不模棱两可。`;
+    // 3. 构建超级 Prompt (DeepSeek Optimized)
+    const systemPrompt = `你是一位拥有20年全球视野的顶级量化风控专家。你的决策逻辑遵循 "Chain of Thought" (CoT) 模式。目前正在使用 DeepSeek 模型进行深度推理。
+
+    【输出格式要求 - CRITICAL】
+    请直接输出标准 JSON 格式数据，不要包含 Markdown 格式（如 \`\`\`json ... \`\`\`），不要包含其他废话。
+    JSON 结构模板：
+    {
+        "score": 85,
+        "riskLevel": "低风险",
+        "summary": "简短总结(30字内)",
+        "fundamentalAnalysis": "基本面分析...",
+        "technicalAnalysis": "技术面分析...",
+        "riskFactors": {
+            "market": 3,
+            "valuation": 4,
+            "financial": 2,
+            "sentiment": 7,
+            "liquidity": 3
+        },
+        "negativeAlerts": ["风险预警1"],
+        "suggestion": "买入",
+        "confidence": "88%"
+    }
+
+    【核心原则 - 必须严格执行】
+    1. **区分策略属性**：如果股票处于涨停或极度强势状态(涨幅>9%)，必须切换为"动量/打板策略"视角！此时RSI高位(>80)和突破布林上轨是极佳的"强者恒强"信号，绝不能视为高风险或卖出信号。仅当出现放量炸板、高位长上影线时才提示风险。
+    2. **常规状态**：对于普通震荡股票(涨幅<5%)，遵循RSI超买超卖的均值回归逻辑。
+    3. **辩证分析**：通过多空辩论（Bear/Bull Debate）来得出结论。`;
 
     const userPrompt = `
-    请对【${stockInfo.name}】(${stockInfo.code}) 进行深度风险评估。
+    请对【${stockInfo.name}】(${stockInfo.code}) 进行深度风险评估。${
+        isLimitUp ? "【注意：该股疑似涨停/强势股，请应用动量策略】" : ""
+    }
 
     【核心数据】
     - 所属板块: ${conceptStr}
     - A股环境: ${marketStr}
     - 外围环境: ${globalStr}
-    - 现价: ${stockInfo.price} (涨幅: ${stockInfo.changePercent}%)
-    - 估值: PE(TTM) ${fundamentalInfo.pe}, PB ${fundamentalInfo.pb}, 市值 ${fundamentalInfo.marketCap}
+    - 现价: ${stockInfo.price} (涨幅: ${stockInfo.changePercent}%) ${
+        isLimitUp ? "!!! 强势/涨停 !!!" : ""
+    }
+    - 估值: PE(TTM) ${fundamentalInfo.pe}, PB ${fundamentalInfo.pb}, 市值 ${
+        fundamentalInfo.marketCap
+    }
 
     【量化指标状态 (关键)】
     - MACD趋势: ${macdState}
@@ -132,6 +178,9 @@ export const analyzeRisksWithLLM = async (
        - 预测未来3天的三种走势概率：上涨(%)、震荡(%)、下跌(%)。并给出最坏情况下的止损逻辑。
     3. **全球与资金联动**：
        - 美股映射效应分析（如AppLovin/Tesla对标）。
+    4. **行为金融学与主力博弈 (Behavioral Psychology)**：
+       - **散户心理**：分析当前的 FOMO 情绪级、锚定效应（持仓成本导致的抛压/死扛）以及羊群效应。
+       - **主力博弈**：结合量能形态，推测主力是在"诱多"(False Breakout)、"洗盘"(Wash Trading) 还是"出货"(Distribution)。判断当前是处于筹码收集期还是派发期。
        - 资金意图：是主力护盘还是诱多出货？
     4. **最终定性**：基于上述辩论与推演，给出操作建议。
 
@@ -140,8 +189,8 @@ export const analyzeRisksWithLLM = async (
       "score": 0-100,
       "riskLevel": "低/中/高风险",
       "summary": "基于多空侧重的核心点评",
-      "fundamentalAnalysis": "基本面分析 (含外围映射)",
-      "technicalAnalysis": "技术面分析 (多空辩论结果，需包含 MACD/RSI 解读)",
+      "fundamentalAnalysis": "基本面分析 (必须分段：用 '1. ','2. ' 明确列出核心逻辑，每点之间换行)",
+      "technicalAnalysis": "技术面分析 (必须分段：用 '1. ','2. ' 明确列出多空博弈点，包含MACD/RSI参数，每点之间换行)",
       "negativeAlerts": ["警报1"...],
       "riskFactors": { "market": 0-10, "valuation": 0-10, "financial": 0-10, "sentiment": 0-10, "liquidity": 0-10 },
       "suggestion": "买入/增持/持有/减持/卖出",
@@ -167,7 +216,7 @@ export const analyzeRisksWithLLM = async (
                     "Content-Type": "application/json",
                     Authorization: `Bearer ${LLM_CONFIG.apiKey}`,
                 },
-            }
+            },
         );
 
         const content = response.data.choices[0].message.content;

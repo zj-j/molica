@@ -138,6 +138,11 @@ export class StrategyEngine {
         const upper = boll.upper[i];
         const rsiVal = rsi[i];
 
+        // 计算当前涨幅 (近似计算: (Current - Prev) / Prev)
+        // 注意：这里使用的是分钟收盘价，更准确应该用日涨幅，但如果分钟线暴拉也符合逻辑
+        // const prevPrice = closes[i - 1] || price;
+        // const changeRate = (price - prevPrice) / prevPrice;
+
         // Buy Condition: Price < Lower Band AND RSI < 30 (Oversold)
         if (price < lower && rsiVal < 30) {
             return {
@@ -149,12 +154,23 @@ export class StrategyEngine {
         }
 
         // Sell Condition: Price > Upper Band AND RSI > 70 (Overbought)
-        if (price > upper && rsiVal > 70) {
+        // FIX: 只要不是极速拉升（接近涨停逻辑），才提示回调
+        // 如果此分钟涨幅巨大，或者整体处于高位但没回落，可能是板上
+        // 这里简单做一个处理：如果RSI极高(>85)且紧贴上轨，可能是主升浪，先不做空
+        if (price > upper && rsiVal > 70 && rsiVal < 85) {
             return {
                 action: "SELL",
                 type: "BOLL_REVERSION",
                 confidence: 0.85,
                 message: `超买回调信号 (价破上轨, RSI=${rsiVal.toFixed(1)})`,
+            };
+        } else if (price > upper && rsiVal >= 85) {
+            // 极强状态，不发卖出信号，可能是板
+            return {
+                action: "HOLD",
+                type: "SUPER_MOMENTUM",
+                confidence: 0.9,
+                message: "趋势极强 (疑似板上/主升浪)",
             };
         }
 

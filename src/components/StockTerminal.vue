@@ -1,12 +1,11 @@
 <script setup>
-import { ref, reactive, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
 import { ChartController } from '@/utils/ChartController'
 import { useMarketData } from '@/composables/useMarketData'
 import { analyzeRisksWithLLM } from '@/services/aiService'
 import { fetchStockDetails, fetchStockNews, fetchStockConcepts, fetchMarketIndices, fetchGlobalIndices } from '@/services/stockApi'
 import { calculateMA, calculateMACD, calculateBOLL, calculateKDJ } from '@/utils/indicators'
 import { StrategyEngine } from '@/services/strategyEngine'
-import StrategyRadar from './StrategyRadar.vue'
 
 // --- State Management ---
 const chartRef = ref(null)
@@ -14,6 +13,15 @@ const activePeriod = ref('min') // 'min', 'day', 'week'
 const listTab = ref('watchlist')
 const searchInput = ref('')
 // const showConfig = ref(false); // Unused
+
+// Computed for Depth Visualization
+const maxDepthVol = computed(() => {
+    if (!orderBook.value) return 1
+    let max = 0
+    if (orderBook.value.asks) orderBook.value.asks.forEach(a => max = Math.max(max, a.v))
+    if (orderBook.value.bids) orderBook.value.bids.forEach(b => max = Math.max(max, b.v))
+    return max > 0 ? max : 1
+})
 
 // Chart Indicators Config
 const chartConfig = ref({
@@ -26,6 +34,23 @@ const isAnalyzing = ref(false)
 const aiReport = ref(null)
 const t0Signal = ref(null) // Real-time T+0 Signal
 const strategyEngine = new StrategyEngine()
+
+// Hacker Effect State
+const hackerLines = ref([])
+let hackerTimer = null
+const HACKER_TEXTS = [
+    "INITIALIZING QUANTUM CORE...",
+    "ESTABLISHING SECURE CONNECTION TO EXCHANGE NODES...",
+    "DECRYPTING ORDER FLOW DATA...",
+    "ANALYZING DARK POOL TRANSACTIONS...",
+    "CALCULATING ALPHA FACTORS...",
+    "RUNNING MONTE CARLO SIMULATIONS...",
+    "SCANNING FOR INSTITUTIONAL FOOTPRINTS...",
+    "PARSING NEWS SENTIMENT MATRIX...",
+    "DETECTING MARKET ANOMALIES...",
+    "SYNCHRONIZING GLOBAL MACRO DATA...",
+    "OPTIMIZING RISK PARITY MODEL..."
+]
 
 const showPositionModal = ref(false)
 const positionForm = reactive({
@@ -41,6 +66,7 @@ const {
     currentCode,
     currentStock,
     klineData,
+    orderBook,
     marketStatus,
     // isPolling, // Unused
     initMockData,
@@ -72,10 +98,10 @@ const savePosition = () => {
 }
 
 const statusMap = {
-    CLOSED: { text: 'MARKET CLOSED', color: '#8c8c8c' },
-    PRE: { text: 'PRE-MARKET', color: '#faad14' },
-    TRADING: { text: 'TRADING LIVE', color: '#52c41a' },
-    BREAK: { text: 'LUNCH BREAK', color: '#1890ff' }
+    CLOSED: { text: '已休市 (CLOSED)', color: '#8c8c8c' },
+    PRE: { text: '盘前竞价 (PRE)', color: '#faad14' },
+    TRADING: { text: '交易中 (LIVE)', color: '#52c41a' },
+    BREAK: { text: '午间休盘 (BREAK)', color: '#1890ff' }
 }
 
 
@@ -120,13 +146,28 @@ const startAIAnalysis = async () => {
     isAnalyzing.value = true
     aiReport.value = null // reset
 
+    // Start Hacker Matrix Effect
+    hackerLines.value = []
+    if (hackerTimer) clearInterval(hackerTimer)
+    hackerTimer = setInterval(() => {
+        const timestamp = new Date().toISOString().split('T')[1].substring(0, 8)
+        const hex = Math.floor(Math.random() * 65535).toString(16).toUpperCase().padStart(4, '0')
+        const text = HACKER_TEXTS[Math.floor(Math.random() * HACKER_TEXTS.length)]
+        hackerLines.value.push(`[${timestamp}] PTR:${hex} >> ${text}`)
+        if (hackerLines.value.length > 15) hackerLines.value.shift()
+    }, 50)
+
     try {
+        // Enforce minimum analysis time for dramatic effect (2s)
+        const minTime = new Promise(resolve => setTimeout(resolve, 2500))
+
         const [details, news, concepts, marketIndices, globalIndices] = await Promise.all([
             fetchStockDetails(currentCode.value),
             fetchStockNews(currentCode.value),
             fetchStockConcepts(currentCode.value),
             fetchMarketIndices(),
-            fetchGlobalIndices()
+            fetchGlobalIndices(),
+            minTime
         ])
 
         const stockInfo = {
@@ -142,6 +183,7 @@ const startAIAnalysis = async () => {
         console.error(e)
         aiReport.value = { error: true, summary: "分析失败，请稍后重试。" }
     } finally {
+        clearInterval(hackerTimer)
         isAnalyzing.value = false
     }
 }
@@ -624,12 +666,17 @@ const getPercent = (curr, pre) => {
 
 const formatAnalysis = (text) => {
     if (!text) return ''
-    // 1. 尝试按数字列表分割 (1. xxx 2. xxx)
-    let formatted = text.replace(/(\d+\.\s*)/g, '<br/><br/><strong style="color:#e0e0e0">$1</strong>')
-    // 2. 尝试按关键词分割
-    formatted = formatted.replace(/(但是|然而|风险点|优势|总结|建议|关注)/g, '<span style="color:#1890ff">$1</span>')
-    // 3. 处理首行
-    if (formatted.startsWith('<br/><br/>')) formatted = formatted.substring(10)
+
+    // 1. Process Key Terms Highlighting
+    let formatted = text.replace(/(但是|然而|风险|优势|总结|建议|关注|多头|空头|MACD|RSI)/g, '<span style="color:#00f3ff">$1</span>')
+
+    // 2. Format Numbered Lists (only match "1. ", "2. " at start of line to avoid decimals)
+    // Matches start of line or newline, followed by single digit 1-9, dot, space
+    formatted = formatted.replace(/(^|[\n\r])([1-9]\.)\s/g, '$1<br/><span style="color:#00ff41; font-weight:bold; margin-right:4px;">$2</span> ')
+
+    // 3. Clean up leading breaks
+    if (formatted.startsWith('<br/>')) formatted = formatted.substring(5)
+
     return formatted
 }
 
@@ -641,6 +688,7 @@ const getPLPercent = (stock) => {
     if (!stock.cost) return null
     return ((stock.price - stock.cost) / stock.cost) * 100
 }
+
 
 </script>
 
@@ -739,18 +787,99 @@ const getPLPercent = (stock) => {
                 <div ref="chartRef" class="chart-canvas"></div>
             </div> <!-- Context Panel -->
             <div class="context-panel">
-                <div class="panel-section">
+                <div class="panel-section depth-section">
                     <h3>市场深度 (MARKET DEPTH)</h3>
-                    <div class="empty-state">实时数据流已连接</div>
-                </div>
-                <div class="panel-section">
-                    <h3>AI 决策信号</h3>
-                    <div class="signal-tag" :class="aiReport?.suggestion === '买入' ? 'buy' : 'neutral'">
-                        {{ aiReport ? aiReport.suggestion : '等待指令' }}
+                    <div v-if="orderBook" class="order-book-split">
+                        <!-- Left Column: Bids (Buy) -->
+                        <div class="book-col bids-col">
+                            <div class="col-header">买盘 (Bids)</div>
+                            <div v-for="(item, i) in orderBook.bids" :key="'bid-'+i" class="book-row">
+                                <div class="depth-fill bid-bg" :style="{width: (item.v / maxDepthVol * 100) + '%'}"></div>
+                                <span class="label">买{{ i+1 }}</span>
+                                <span class="price text-up">{{ item.p > 0 ? item.p.toFixed(2) : '--' }}</span>
+                                <span class="vol">{{ item.v > 0 ? item.v : '-' }}</span>
+                            </div>
+                        </div>
+
+                        <!-- Middle Divider / Current Price -->
+                        <div class="center-axis">
+                            <div class="spread-p">{{ currentStock?.price.toFixed(2) }}</div>
+                        </div>
+
+                        <!-- Right Column: Asks (Sell) -->
+                        <div class="book-col asks-col">
+                            <div class="col-header">卖盘 (Asks)</div>
+                            <!-- Show Sell 1 at Top, Sell 5 at Bottom for standard alignment?
+                               Actually usually side-by-side means:
+                               Left: Bid 1...5
+                               Right: Ask 1...5
+                               So lowest ask (Sell 1) should be at top.
+                            -->
+                            <div v-for="(item, i) in orderBook.asks" :key="'ask-'+i" class="book-row">
+                                <div class="depth-fill ask-bg" :style="{width: (item.v / maxDepthVol * 100) + '%'}"></div>
+                                <span class="label">卖{{ i+1 }}</span>
+                                <span class="price text-down">{{ item.p > 0 ? item.p.toFixed(2) : '--' }}</span>
+                                <span class="vol">{{ item.v > 0 ? item.v : '-' }}</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div v-else class="empty-state">
+                        <div class="scanner"></div>
+                        连接交易所 L2 数据流...
                     </div>
                 </div>
-                <!-- Strategies Signal Panel -->
-                <StrategyRadar :signal="t0Signal" style="border-left: 1px solid #333;" v-if="t0Signal" />
+
+                <div class="panel-section signal-section">
+                    <h3>AI 决策信号 (DECISION)</h3>
+
+                    <div class="ai-dashboard">
+                        <!-- High Priority Signal -->
+                        <div v-if="t0Signal && t0Signal.action !== 'HOLD'" class="signal-card flash-alert">
+                            <div class="card-header">
+                                <span class="pulse-icon red"></span>
+                                <span class="sig-title">QUANT INTERVENTION</span>
+                            </div>
+                            <div class="main-action" :class="t0Signal.action === 'BUY' ? 'color-long' : 'color-short'">
+                                {{ t0Signal.action }}
+                            </div>
+                            <div class="sig-reason">{{ t0Signal.message }}</div>
+                            <div class="confidence-bar">
+                                <div class="fill" :style="{width: (t0Signal.confidence * 100) + '%'}"></div>
+                            </div>
+                        </div>
+
+                        <!-- Standard Verdict -->
+                        <div class="signal-card standard" v-else>
+                            <div class="card-header">
+                                <span class="pulse-icon cyan"></span>
+                                <span class="sig-title">STRATEGY ENGINE</span>
+                            </div>
+
+                            <div v-if="aiReport" class="verdict-content">
+                                <div class="main-action" :class="{
+                                     'color-long': aiReport.suggestion.includes('买') || aiReport.suggestion.includes('增'),
+                                     'color-short': aiReport.suggestion.includes('卖') || aiReport.suggestion.includes('减'),
+                                     'color-neutral': !aiReport.suggestion.includes('买') && !aiReport.suggestion.includes('卖')
+                                 }">
+                                    {{ aiReport.suggestion }}
+                                </div>
+                                <div class="conf-stat">
+                                    <span>信心指数</span>
+                                    <div class="conf-dots">
+                                        <span v-for="n in 5" :key="n" class="dot" :class="{active: n <= Math.round(parseFloat(aiReport.confidence)/20)}"></span>
+                                    </div>
+                                    <span class="val">{{ aiReport.confidence }}</span>
+                                </div>
+                                <div class="last-updated">最后更新: 刚刚</div>
+                            </div>
+
+                            <div v-else class="verdict-loading">
+                                <div class="scan-line"></div>
+                                <div class="text">DEEPSEEK R1 INFERENCING...</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
         </main> <!-- AI Risk Analysis Modal -->
         <div v-if="showAIModal" class="modal-overlay" @click.self="showAIModal = false">
@@ -760,10 +889,14 @@ const getPLPercent = (stock) => {
                     <button class="close-btn" @click="showAIModal = false">×</button>
                 </div>
 
-                <div v-if="isAnalyzing" class="loading-state">
-                    <div class="scanner"></div>
-                    <p>正在扫描全维市场数据...</p>
-                    <p class="sub-text">深度整合：基本面 · 技术面 · 舆情因子计算中</p>
+                <div v-if="isAnalyzing" class="hacker-container">
+                    <div class="cyber-scan-line"></div>
+                    <div class="hacker-console">
+                        <div v-for="(line, idx) in hackerLines" :key="idx" class="console-line">
+                            {{ line }}
+                        </div>
+                        <div class="typing-cursor">█</div>
+                    </div>
                 </div>
 
                 <div v-else-if="aiReport" class="report-content">
@@ -877,39 +1010,47 @@ const getPLPercent = (stock) => {
 /* Sidebar */
 .sidebar {
     width: 300px;
-    border-right: 1px solid #333;
+    border-right: 1px solid rgba(0, 243, 255, 0.2);
     display: flex;
     flex-direction: column;
-    background: #0a0a0a;
+    background: rgba(10, 15, 20, 0.85);
+    box-shadow: 2px 0 20px rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(10px);
 }
 .brand {
     padding: 20px;
-    border-bottom: 1px solid #333;
+    border-bottom: 1px solid rgba(0, 243, 255, 0.1);
     display: flex;
     align-items: center;
     gap: 12px;
+    background: linear-gradient(180deg, rgba(0, 243, 255, 0.05), transparent);
 }
 .brand .logo {
     width: 24px;
     height: 24px;
-    background: #e0e0e0;
+    background: #00f3ff;
     color: #000;
     font-weight: bold;
     display: flex;
     align-items: center;
     justify-content: center;
+    box-shadow: 0 0 10px #00f3ff;
 }
 .brand .tag {
     font-size: 10px;
-    background: #333;
+    background: rgba(0, 243, 255, 0.1);
+    color: #00f3ff;
+    border: 1px solid rgba(0, 243, 255, 0.3);
     padding: 2px 4px;
-    border-radius: 2px;
+    border-radius: 0;
     margin-left: 8px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
 }
 
 .nav-tabs {
     display: flex;
-    border-bottom: 1px solid #333;
+    border-bottom: 1px solid rgba(0, 243, 255, 0.1);
 }
 .nav-tabs .tab {
     flex: 1;
@@ -918,32 +1059,46 @@ const getPLPercent = (stock) => {
     font-size: 12px;
     cursor: pointer;
     color: #666;
-    transition: all 0.2s;
+    transition: all 0.3s;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    border-bottom: 2px solid transparent;
 }
 .nav-tabs .tab:hover {
-    background: #1a1a1a;
+    color: #00f3ff;
+    background: rgba(0, 243, 255, 0.05);
+    text-shadow: 0 0 5px rgba(0, 243, 255, 0.5);
 }
 .nav-tabs .tab.active {
-    color: #fff;
-    border-bottom: 2px solid #fff;
-    background: #141414;
+    color: #00f3ff;
+    border-bottom: 2px solid #00f3ff;
+    background: rgba(0, 243, 255, 0.1);
+    box-shadow: inset 0 -10px 20px -10px rgba(0, 243, 255, 0.2);
+    font-weight: 700;
 }
 
 .stock-list {
     flex: 1;
     overflow-y: auto;
+    /* Hide Scrollbar */
+    scrollbar-width: none; /* Firefox */
+    -ms-overflow-style: none; /* IE/Edge */
+}
+.stock-list::-webkit-scrollbar {
+    display: none; /* Chrome/Safari */
 }
 .stock-item {
     position: relative;
     padding: 12px 16px;
-    padding-right: 40px; /* 预留给滑动菜单的空间 */
-    border-bottom: 1px solid #1f1f1f;
+    padding-right: 40px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
     cursor: pointer;
     transition: all 0.2s ease;
-    overflow: hidden; /* 关键：用于遮罩滑出的按钮 */
+    overflow: hidden;
 }
 .stock-item:hover {
-    background: #1a1a1a;
+    background: rgba(0, 243, 255, 0.05);
+    border-left: 2px solid rgba(0, 243, 255, 0.5);
 }
 
 /* 美学升级：滑动式删除抽屉 (Slide-out Drawer) */
@@ -952,14 +1107,13 @@ const getPLPercent = (stock) => {
     top: 0;
     right: 0;
     bottom: 0;
-    width: 40px; /* 按钮宽度 */
+    width: 40px;
 
-    /* 默认隐藏在右侧屏幕外 */
     transform: translateX(100%);
 
     background: #1f1f1f;
     border: none;
-    border-left: 1px solid #333; /* 分隔线 */
+    border-left: 1px solid #333;
 
     color: #666;
     font-size: 20px;
@@ -969,22 +1123,20 @@ const getPLPercent = (stock) => {
     justify-content: center;
     cursor: pointer;
 
-    /* 丝滑的贝塞尔曲线动画 */
     transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1),
         background-color 0.2s, color 0.2s;
     z-index: 10;
 }
 
-/* 列表项悬停时：按钮从右侧滑入 */
 .stock-item:hover .delete-btn {
     transform: translateX(0);
 }
 
-/* 按钮悬停时：红色警示状态 */
 .delete-btn:hover {
-    background: #4a1215; /* 深红背景 */
-    color: #ff4d4f; /* 亮红图标 */
-    box-shadow: inset 4px 0 10px rgba(0, 0, 0, 0.5); /* 内部阴影增加深度 */
+    background: rgba(255, 77, 79, 0.2);
+    color: #ff4d4f;
+    box-shadow: inset 4px 0 10px rgba(0, 0, 0, 0.5);
+    border-left: 1px solid #ff4d4f;
 }
 .delete-btn:active {
     background: #ff4d4f;
@@ -992,8 +1144,13 @@ const getPLPercent = (stock) => {
 }
 
 .stock-item.active {
-    background: #262626;
-    border-left: 2px solid #fff;
+    background: rgba(0, 243, 255, 0.1);
+    border-left: 2px solid #00f3ff;
+    box-shadow: inset 0 0 15px rgba(0, 243, 255, 0.1);
+}
+.stock-item.active .name-code .name {
+    color: #fff;
+    text-shadow: 0 0 5px #00f3ff;
 }
 .stock-item .row {
     display: flex;
@@ -1094,11 +1251,16 @@ const getPLPercent = (stock) => {
     flex: 1;
     display: flex;
     background: #000;
+    flex-wrap: wrap; /* Allow wrapping on small screens */
+    overflow: hidden; /* Prevent spillover */
 }
 .panel-section {
     flex: 1;
+    min-width: 240px; /* Prevent squeezing */
     border-right: 1px solid #333;
-    padding: 16px;
+    padding: 12px; /* Reduce padding slightly */
+    display: flex;
+    flex-direction: column;
 }
 .panel-section h3 {
     margin: 0 0 12px 0;
@@ -1151,8 +1313,8 @@ const getPLPercent = (stock) => {
     left: 0;
     width: 100vw;
     height: 100vh;
-    background: rgba(0, 0, 0, 0.8);
-    backdrop-filter: blur(4px);
+    background: rgba(0, 5, 10, 0.9);
+    backdrop-filter: blur(8px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1163,18 +1325,21 @@ const getPLPercent = (stock) => {
     max-width: 95vw;
     max-height: 90vh;
     overflow-y: auto;
-    background: #141414;
-    border: 1px solid #333;
-    box-shadow: 0 0 40px rgba(0, 0, 0, 0.8);
-    animation: slideIn 0.3s ease-out;
+    background: rgba(10, 12, 16, 0.95);
+    border: 1px solid #00f3ff;
+    box-shadow: 0 0 30px rgba(0, 243, 255, 0.2),
+        inset 0 0 20px rgba(0, 243, 255, 0.05); /* Inner & Outer glow */
+    animation: slideIn 0.3s cubic-bezier(0.23, 1, 0.32, 1);
+    position: relative;
+    /* Corner decorations using clip-path could be added here, but border-image is safer for square layouts */
 }
 @keyframes slideIn {
     from {
-        transform: translateY(20px);
+        transform: scale(0.95) translateY(20px);
         opacity: 0;
     }
     to {
-        transform: translateY(0);
+        transform: scale(1) translateY(0);
         opacity: 1;
     }
 }
@@ -1182,29 +1347,51 @@ const getPLPercent = (stock) => {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 20px;
-    border-bottom: 1px solid #333;
-    background: rgba(31, 31, 31, 0.95); /* 半透明背景 */
-    position: sticky; /* 粘性定位 */
+    padding: 16px 24px;
+    border-bottom: 1px solid rgba(0, 243, 255, 0.3);
+    background: linear-gradient(90deg, rgba(0, 243, 255, 0.1), transparent);
+    position: sticky;
     top: 0;
     z-index: 10;
-    backdrop-filter: blur(10px); /* 毛玻璃增强 */
+    backdrop-filter: blur(10px);
 }
 .modal-header h2 {
     margin: 0;
-    font-size: 16px;
-    color: #1890ff;
-    letter-spacing: 1px;
+    font-size: 18px;
+    color: #fff;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    text-shadow: 0 0 10px rgba(0, 243, 255, 0.8);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.modal-header h2::before {
+    content: "";
+    display: block;
+    width: 4px;
+    height: 16px;
+    background: #00f3ff;
+    box-shadow: 0 0 8px #00f3ff;
 }
 .close-btn {
     background: none;
-    border: none;
+    border: 1px solid transparent;
     color: #666;
     font-size: 24px;
     cursor: pointer;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s;
 }
 .close-btn:hover {
-    color: #fff;
+    color: #ff4d4f;
+    border-color: #ff4d4f;
+    box-shadow: 0 0 8px rgba(255, 77, 79, 0.5);
+    background: rgba(255, 77, 79, 0.1);
 }
 
 .loading-state {
@@ -1214,46 +1401,86 @@ const getPLPercent = (stock) => {
 }
 .scanner {
     width: 100%;
-    height: 2px;
-    background: linear-gradient(90deg, transparent, #1890ff, transparent);
-    animation: scan 1.5s infinite;
+    height: 4px;
+    background: linear-gradient(90deg, transparent, #00f3ff, transparent);
+    animation: scan 1.5s ease-in-out infinite;
     margin-bottom: 20px;
+    box-shadow: 0 0 15px #00f3ff;
 }
 
 /* T+0 Signal Styles */
 .t0-active-box {
-    background: rgba(255, 255, 255, 0.05);
-    padding: 10px;
-    border-radius: 4px;
-    border: 1px solid #444;
+    background: rgba(0, 243, 255, 0.05); /* Cyan tint */
+    padding: 12px;
+    border-radius: 0;
+    border: 1px solid rgba(0, 243, 255, 0.4);
+    box-shadow: 0 0 15px rgba(0, 243, 255, 0.1);
+    position: relative;
+    overflow: hidden;
 }
+.t0-active-box::after {
+    content: "";
+    position: absolute;
+    top: -50%;
+    left: -50%;
+    width: 200%;
+    height: 200%;
+    background: linear-gradient(
+        45deg,
+        transparent,
+        rgba(255, 255, 255, 0.03),
+        transparent
+    );
+    animation: holographic 3s linear infinite;
+    pointer-events: none;
+}
+@keyframes holographic {
+    0% {
+        transform: translateY(-50%) rotate(0deg);
+    }
+    100% {
+        transform: translateY(0%) rotate(360deg);
+    }
+}
+
 .t0-badge {
     display: inline-block;
-    padding: 2px 8px;
-    border-radius: 2px;
+    padding: 4px 10px;
+    border-radius: 0;
     font-size: 12px;
     font-weight: bold;
     color: #000;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
 }
 .bg-red {
-    background: #ff4d4f;
+    background: #ff003c;
+    box-shadow: 0 0 10px #ff003c;
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.5);
 }
 .bg-green {
-    background: #52c41a;
+    background: #00ff41;
+    box-shadow: 0 0 10px #00ff41;
+    color: #000;
+    border: 1px solid rgba(0, 0, 0, 0.5);
 }
 .t0-reason {
-    color: #fff;
-    font-size: 13px;
-    margin-bottom: 4px;
+    color: #e0e0e0;
+    font-size: 14px;
+    margin-bottom: 6px;
+    text-shadow: 0 0 2px rgba(0, 0, 0, 0.8);
 }
 .t0-conf {
-    color: #666;
+    color: #00f3ff;
     font-size: 10px;
-    font-family: "Consolas", monospace;
+    font-family: "Share Tech Mono", "Consolas", monospace;
+    opacity: 0.8;
 }
+
 .t0-hold {
-    color: #666;
+    color: #555;
     font-size: 12px;
     display: flex;
     align-items: center;
@@ -1261,19 +1488,9 @@ const getPLPercent = (stock) => {
     padding: 10px 0;
 }
 .pulse {
-    color: #52c41a;
-    animation: pulse 2s infinite;
-}
-@keyframes pulse {
-    0% {
-        opacity: 0.5;
-    }
-    50% {
-        opacity: 1;
-    }
-    100% {
-        opacity: 0.5;
-    }
+    color: #00f3ff;
+    animation: pulse 1s infinite alternate;
+    text-shadow: 0 0 5px #00f3ff;
 }
 
 .report-content {
@@ -1286,34 +1503,75 @@ const getPLPercent = (stock) => {
     align-items: center;
     gap: 30px;
     margin-bottom: 30px;
-    padding: 20px;
-    background: #1f1f1f;
+    padding: 25px;
+    background: rgba(255, 255, 255, 0.02);
     border: 1px solid #333;
+    border-left: 4px solid #00f3ff;
+    backdrop-filter: blur(5px);
 }
 .score-circle {
-    flex-shrink: 0; /* 防止被挤压 */
-    width: 80px;
-    height: 80px;
+    flex-shrink: 0;
+    width: 90px;
+    height: 90px;
     border-radius: 50%;
-    border: 4px solid #333;
+    border: 2px solid #333;
+    border-top: 2px solid #00f3ff;
+    border-right: 2px solid rgba(0, 243, 255, 0.3);
+    border-bottom: 2px solid transparent;
+    border-left: 2px solid rgba(0, 243, 255, 0.3);
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    border-top-color: #1890ff;
-    border-right-color: #1890ff;
-    background: radial-gradient(circle, #1f1f1f 0%, #000 100%);
-    box-shadow: 0 0 15px rgba(24, 144, 255, 0.2);
+    background: radial-gradient(
+        circle,
+        rgba(0, 243, 255, 0.1) 0%,
+        rgba(0, 0, 0, 0) 70%
+    );
+    box-shadow: 0 0 20px rgba(0, 243, 255, 0.15);
+    animation: spin-glow 4s linear infinite;
+    position: relative;
 }
+/* Counter-rotate content to keep text straight */
+.score-content-wrapper {
+    animation: spin-glow-reverse 4s linear infinite;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+@keyframes spin-glow {
+    0% {
+        transform: rotate(0deg);
+        box-shadow: 0 0 10px rgba(0, 243, 255, 0.1);
+    }
+    50% {
+        box-shadow: 0 0 25px rgba(0, 243, 255, 0.3);
+    }
+    100% {
+        transform: rotate(360deg);
+        box-shadow: 0 0 10px rgba(0, 243, 255, 0.1);
+    }
+}
+@keyframes spin-glow-reverse {
+    0% {
+        transform: rotate(0deg);
+    }
+    100% {
+        transform: rotate(-360deg);
+    }
+}
+
 .score-val {
-    font-size: 24px;
+    font-size: 28px;
     font-weight: bold;
     color: #fff;
-    text-shadow: 0 0 5px #1890ff;
+    text-shadow: 0 0 10px #00f3ff;
+    font-family: "Rajdhani", sans-serif;
 }
 .score-label {
     font-size: 10px;
-    color: #666;
+    color: #00f3ff;
+    letter-spacing: 1px;
 }
 
 .main-verdict {
@@ -1406,47 +1664,87 @@ const getPLPercent = (stock) => {
     border-radius: 4px;
 }
 .box:hover {
-    border-color: #555;
+    border-color: rgba(0, 243, 255, 0.3);
 }
 .box h4 {
     margin: 0 0 12px 0;
     font-size: 13px;
-    color: #1890ff;
+    color: #00f3ff;
     text-transform: uppercase;
-    letter-spacing: 1px;
-    border-bottom: 1px dashed #333;
+    letter-spacing: 2px;
+    border-bottom: 1px dashed rgba(0, 243, 255, 0.3);
     padding-bottom: 8px;
+    text-shadow: 0 0 5px rgba(0, 243, 255, 0.5);
 }
 .text-content {
     font-size: 13px;
-    line-height: 1.8;
+    line-height: 1.6;
     color: #ccc;
-    text-align: justify;
+    text-align: left;
+    font-family: "Segoe UI", sans-serif;
+    white-space: pre-wrap; /* Respect newlines from AI */
+    max-height: 400px;
+    overflow-y: auto;
+    padding-right: 8px;
+}
+/* Scrollbar for text content */
+.text-content::-webkit-scrollbar {
+    width: 4px;
+    display: block;
+}
+.text-content::-webkit-scrollbar-thumb {
+    background: rgba(0, 243, 255, 0.2);
+    border-radius: 2px;
+}
+.text-content::-webkit-scrollbar-track {
+    background: rgba(0, 0, 0, 0.3);
 }
 
 .alert-box {
     margin-bottom: 20px;
     padding: 15px;
-    background: #2a1215;
-    border-left: 3px solid #ff4d4f;
+    background: rgba(255, 0, 60, 0.05); /* Cyberpunk Red */
+    border-left: 3px solid #ff003c;
+    border-top: 1px solid rgba(255, 0, 60, 0.2);
+    border-right: 1px solid rgba(255, 0, 60, 0.2);
+    border-bottom: 1px solid rgba(255, 0, 60, 0.2);
+    box-shadow: inset 0 0 20px rgba(255, 0, 60, 0.1);
 }
 .alert-box h4 {
-    color: #ff4d4f;
+    color: #ff003c;
     margin: 0 0 10px 0;
     font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.alert-box h4::before {
+    content: "!";
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    background: #ff003c;
+    color: #000;
+    font-weight: bold;
+    font-size: 12px;
 }
 .alert-box ul {
     margin: 0;
     padding-left: 20px;
     color: #ffccc7;
     font-size: 13px;
+    font-family: "Share Tech Mono", monospace;
 }
 
 /* Chart Toolbar */
 .chart-toolbar {
-    height: 32px;
-    background: #0f0f0f;
-    border-bottom: 1px solid #222;
+    height: 36px;
+    background: rgba(10, 15, 20, 0.95);
+    border-bottom: 1px solid rgba(0, 243, 255, 0.1);
     display: flex;
     align-items: center;
     padding: 0 16px;
@@ -1459,26 +1757,32 @@ const getPLPercent = (stock) => {
 }
 .chart-toolbar .label {
     font-size: 10px;
-    color: #666;
+    color: #00f3ff;
     margin-right: 4px;
+    text-transform: uppercase;
+    opacity: 0.7;
 }
 .chart-toolbar button {
     background: transparent;
-    border: 1px solid #333;
-    color: #666;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #888;
     font-size: 10px;
-    padding: 2px 8px;
+    padding: 4px 10px;
     cursor: pointer;
-    border-radius: 2px;
+    border-radius: 0;
+    transition: all 0.2s;
 }
 .chart-toolbar button:hover {
-    color: #fff;
-    border-color: #666;
+    color: #00f3ff;
+    border-color: #00f3ff;
+    box-shadow: 0 0 5px rgba(0, 243, 255, 0.3);
 }
 .chart-toolbar button.active {
-    background: #333;
-    color: #1890ff;
-    border-color: #1890ff;
+    background: rgba(0, 243, 255, 0.1);
+    color: #00f3ff;
+    border-color: #00f3ff;
+    box-shadow: inset 0 0 10px rgba(0, 243, 255, 0.1);
+    font-weight: bold;
 }
 
 /* --- Mobile Responsiveness (Feature C) --- */
@@ -1490,15 +1794,15 @@ const getPLPercent = (stock) => {
     .sidebar {
         width: 100%;
         height: auto;
-        max-height: 200px; /* Collapsed sidebar initially? Or just smaller list */
+        max-height: 200px;
         border-right: none;
-        border-bottom: 1px solid #333;
+        border-bottom: 1px solid rgba(0, 243, 255, 0.2);
     }
     .brand {
         padding: 10px;
     }
     .stock-list {
-        display: none; /* Hide list on mobile to save space, maybe add toggle later */
+        display: none;
     }
 
     .top-bar {
@@ -1508,7 +1812,7 @@ const getPLPercent = (stock) => {
         padding-bottom: 8px;
     }
     .stock-display h1 {
-        font-size: 14px;
+        font-size: 18px;
         margin: 8px 0;
     }
 
@@ -1529,7 +1833,7 @@ const getPLPercent = (stock) => {
     }
     .panel-section {
         border-right: none;
-        border-bottom: 1px solid #333;
+        border-bottom: 1px solid rgba(0, 243, 255, 0.2);
     }
 
     /* Modal Adjustment */
@@ -1559,41 +1863,53 @@ const getPLPercent = (stock) => {
 }
 .form-item label {
     display: block;
-    color: #666;
+    color: #00f3ff;
     font-size: 12px;
     margin-bottom: 8px;
+    text-transform: uppercase;
 }
 .form-item input {
     width: 100%;
-    background: #000;
-    border: 1px solid #333;
-    padding: 8px;
+    background: rgba(0, 0, 0, 0.5);
+    border: 1px solid rgba(0, 243, 255, 0.3);
+    padding: 10px;
     color: #fff;
     font-family: inherit;
+    transition: all 0.3s;
+}
+.form-item input:focus {
+    border-color: #00f3ff;
+    box-shadow: 0 0 10px rgba(0, 243, 255, 0.2);
+    outline: none;
 }
 .form-item .static-val {
-    color: #1890ff;
+    color: #00f3ff;
     font-weight: bold;
+    font-size: 16px;
 }
 .save-btn {
-    background: #1890ff;
-    color: #fff;
-    border: none;
-    padding: 8px 16px;
+    background: rgba(0, 243, 255, 0.2);
+    color: #00f3ff;
+    border: 1px solid #00f3ff;
+    padding: 8px 24px;
     cursor: pointer;
     font-size: 12px;
+    text-transform: uppercase;
+    transition: all 0.2s;
 }
 .cancel-btn {
     background: transparent;
     color: #666;
-    border: none;
+    border: 1px solid transparent;
     padding: 8px 16px;
     cursor: pointer;
     font-size: 12px;
     margin-right: 10px;
 }
 .save-btn:hover {
-    background: #40a9ff;
+    background: #00f3ff;
+    color: #000;
+    box-shadow: 0 0 15px rgba(0, 243, 255, 0.5);
 }
 .cancel-btn:hover {
     color: #fff;
@@ -1604,36 +1920,39 @@ const getPLPercent = (stock) => {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    padding: 0 10px;
-    border-radius: 2px;
-    font-size: 10px; /* Monospace-like tech look */
+    padding: 0 12px;
+    border-radius: 0;
+    font-size: 11px;
     font-family: "JetBrains Mono", "Fira Code", monospace;
     font-weight: 700;
     margin-right: 20px;
-    background: #0a0a0a;
+    background: rgba(0, 0, 0, 0.6);
     border: 1px solid #333;
     height: 32px;
-    letter-spacing: 0.5px;
+    letter-spacing: 1px;
+    box-shadow: inset 0 0 10px rgba(0, 0, 0, 0.5);
 }
 .market-badge .dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 1px; /* Square dot for tech feel */
-    background: #666;
+    width: 8px;
+    height: 8px;
+    border-radius: 1px; /* Square dot */
+    background: #444;
 }
 .market-badge.trading .dot {
-    background: #52c41a;
-    box-shadow: 0 0 10px #52c41a;
-    animation: blink 1s steps(2) infinite;
+    background: #00ff41; /* Matrix Green */
+    box-shadow: 0 0 8px #00ff41;
+    animation: blink 0.5s steps(2) infinite;
 }
 .market-badge.trading {
-    border-color: #52c41a;
-    color: #52c41a;
-    background: rgba(82, 196, 26, 0.05);
+    border-color: #00ff41;
+    color: #00ff41;
+    background: rgba(0, 255, 65, 0.05);
+    box-shadow: 0 0 5px rgba(0, 255, 65, 0.1);
 }
 
 .market-badge.pre .dot {
     background: #faad14;
+    box-shadow: 0 0 8px #faad14;
 }
 .market-badge.pre {
     border-color: #faad14;
@@ -1642,31 +1961,368 @@ const getPLPercent = (stock) => {
 }
 
 .market-badge.break .dot {
-    background: #1890ff;
+    background: #00f3ff;
 }
 .market-badge.break {
-    border-color: #1890ff;
-    color: #1890ff;
-    background: rgba(24, 144, 255, 0.05);
+    border-color: #00f3ff;
+    color: #00f3ff;
+    background: rgba(0, 243, 255, 0.05);
 }
 
 .market-badge.closed .dot {
-    background: #434343;
+    background: #ff003c;
 }
 .market-badge.closed {
-    border-color: #434343;
-    color: #666;
+    border-color: #ff003c;
+    color: #ff003c;
+    opacity: 0.7;
 }
 
-@keyframes blink {
+/* Hacker / Matrix Analysis Effect */
+.hacker-container {
+    padding: 20px;
+    height: 300px;
+    background: #000;
+    position: relative;
+    overflow: hidden;
+    border: 1px solid #333;
+    display: flex;
+    flex-direction: column;
+    font-family: "Share Tech Mono", "Courier New", monospace;
+}
+
+.cyber-scan-line {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 2px;
+    background: #00f3ff;
+    box-shadow: 0 0 10px #00f3ff;
+    animation: scan-vertical 2s linear infinite;
+    z-index: 5;
+    opacity: 0.5;
+}
+@keyframes scan-vertical {
     0% {
+        top: 0%;
+        opacity: 0;
+    }
+    10% {
         opacity: 1;
     }
-    50% {
-        opacity: 0.3;
+    90% {
+        opacity: 1;
     }
     100% {
-        opacity: 1;
+        top: 100%;
+        opacity: 0;
     }
+}
+
+.hacker-console {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end; /* Keep text at bottom */
+    color: #00ff41; /* Matrix Green */
+    font-size: 13px;
+    line-height: 1.6;
+    text-shadow: 0 0 2px rgba(0, 255, 65, 0.5);
+    z-index: 2;
+}
+
+.console-line {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.typing-cursor {
+    display: inline-block;
+    color: #00f3ff;
+    animation: blink 0.1s infinite; /* Very fast blink */
+    margin-top: 5px;
+}
+
+/* Add CRT Scanline Background Effect */
+.hacker-container::before {
+    content: " ";
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    right: 0;
+    background: linear-gradient(
+            rgba(18, 16, 16, 0) 50%,
+            rgba(0, 0, 0, 0.25) 50%
+        ),
+        linear-gradient(
+            90deg,
+            rgba(255, 0, 0, 0.06),
+            rgba(0, 255, 0, 0.02),
+            rgba(0, 0, 255, 0.06)
+        );
+    z-index: 3;
+    background-size: 100% 2px, 3px 100%;
+    pointer-events: none;
+}
+
+/* Order Book Split Layout */
+.order-book-split {
+    display: flex;
+    justify-content: space-between;
+    gap: 4px;
+    height: 100%;
+}
+.book-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+.col-header {
+    text-align: center;
+    font-size: 10px;
+    color: #666;
+    margin-bottom: 4px;
+    text-transform: uppercase;
+    border-bottom: 1px solid #333;
+}
+.center-axis {
+    width: 0;
+    border-left: 1px dashed #333;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    margin: 0 2px;
+}
+.center-axis .spread-p {
+    position: absolute;
+    background: #000;
+    padding: 2px 4px;
+    color: #fff;
+    font-size: 11px;
+    font-weight: bold;
+    border: 1px solid #333;
+    white-space: nowrap;
+    z-index: 10;
+}
+
+.book-col .book-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    position: relative;
+    height: 20px;
+    margin-bottom: 1px;
+    font-family: "Share Tech Mono", monospace;
+    font-size: 11px;
+}
+.book-col .book-row:hover {
+    background: rgba(255, 255, 255, 0.05);
+}
+
+/* Specific styling for Left/Right columns */
+.bids-col .book-row {
+    flex-direction: row;
+}
+.asks-col .book-row {
+    flex-direction: row;
+} /* Keep consistent label direction or flip? */
+/* Actually standard is Price on Middle, Volume on Outside, or Label on Outside.
+   Let's do: Label - Price - Volume for both but optimized.
+*/
+
+.book-row .label {
+    width: 20px;
+    color: #888;
+    z-index: 2;
+    font-size: 10px;
+}
+.book-row .price {
+    flex: 1;
+    text-align: right;
+    z-index: 2;
+    font-weight: bold;
+    padding-right: 4px;
+}
+.book-row .vol {
+    width: 30px;
+    text-align: right;
+    color: #aaa;
+    z-index: 2;
+    font-size: 10px;
+}
+
+.depth-fill {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    opacity: 0.2;
+    z-index: 1;
+    transition: width 0.3s ease;
+}
+.bids-col .depth-fill {
+    right: 0;
+    background: #ff3333;
+} /* Fill from right on left col? No, usually fill from left/right depends on design. Let's fill from edge. */
+/* Let's make bars fill from left to right for both, standard bar chart */
+.depth-fill {
+    right: 0;
+}
+.ask-bg {
+    background: #00cc00;
+}
+.bid-bg {
+    background: #ff3333;
+}
+
+/* AI Dashboard Styles */
+.ai-dashboard {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+}
+.signal-card {
+    background: rgba(0, 20, 30, 0.4);
+    border: 1px solid rgba(0, 243, 255, 0.2);
+    padding: 12px;
+    position: relative;
+    overflow: hidden;
+}
+/* Flashing Alert Card */
+.signal-card.flash-alert {
+    background: rgba(255, 0, 60, 0.1);
+    border: 1px solid #ff003c;
+    animation: alert-pulse 2s infinite;
+}
+@keyframes alert-pulse {
+    0% {
+        box-shadow: 0 0 5px rgba(255, 0, 60, 0.1);
+        border-color: rgba(255, 0, 60, 0.5);
+    }
+    50% {
+        box-shadow: 0 0 15px rgba(255, 0, 60, 0.3);
+        border-color: #ff003c;
+    }
+    100% {
+        box-shadow: 0 0 5px rgba(255, 0, 60, 0.1);
+        border-color: rgba(255, 0, 60, 0.5);
+    }
+}
+
+.card-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    padding-bottom: 4px;
+}
+.sig-title {
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: #888;
+    text-transform: uppercase;
+}
+.pulse-icon {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #555;
+    box-shadow: 0 0 5px currentColor;
+    animation: blink 1s infinite;
+}
+.pulse-icon.red {
+    background: #ff003c;
+    color: #ff003c;
+}
+.pulse-icon.cyan {
+    background: #00f3ff;
+    color: #00f3ff;
+}
+
+.main-action {
+    font-size: 24px;
+    font-weight: 800;
+    text-align: center;
+    margin: 8px 0;
+    letter-spacing: 2px;
+    text-shadow: 0 0 10px currentColor;
+}
+.color-long {
+    color: #ff3333;
+}
+.color-short {
+    color: #00cc00;
+}
+.color-neutral {
+    color: #aaa;
+}
+
+.sig-reason {
+    font-size: 11px;
+    color: #ccc;
+    line-height: 1.3;
+    margin-bottom: 8px;
+    text-align: center;
+}
+.confidence-bar {
+    height: 4px;
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 2px;
+    overflow: hidden;
+}
+.confidence-bar .fill {
+    height: 100%;
+    background: #ff003c;
+    box-shadow: 0 0 5px #ff003c;
+}
+
+/* Standard Verdict Styles */
+.verdict-content {
+    text-align: center;
+}
+.conf-stat {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+    font-size: 10px;
+    color: #888;
+    margin-top: 8px;
+}
+.conf-dots {
+    display: flex;
+    gap: 2px;
+}
+.conf-dots .dot {
+    width: 3px;
+    height: 6px;
+    background: #333;
+    transform: skewX(-20deg);
+}
+.conf-dots .dot.active {
+    background: #00f3ff;
+    box-shadow: 0 0 4px #00f3ff;
+}
+.last-updated {
+    text-align: right;
+    font-size: 9px;
+    color: #444;
+    margin-top: 8px;
+}
+
+.verdict-loading {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 80px;
+    color: #555;
+    font-size: 10px;
 }
 </style>
