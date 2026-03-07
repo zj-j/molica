@@ -6,8 +6,7 @@ import { analyzeRisksWithLLM } from '@/services/aiService'
 import { fetchStockDetails, fetchStockNews, fetchStockConcepts, fetchMarketIndices, fetchGlobalIndices } from '@/services/stockApi'
 import { calculateMA, calculateMACD, calculateBOLL, calculateKDJ } from '@/utils/indicators'
 import { StrategyEngine } from '@/services/strategyEngine'
-import OrderBook from './terminal/OrderBook.vue'
-import SignalDashboard from './terminal/SignalDashboard.vue'
+import ResearchPanel from './terminal/ResearchPanel.vue'
 
 // --- State Management ---
 const chartRef = ref(null)
@@ -15,6 +14,36 @@ const activePeriod = ref('min') // 'min', 'day', 'week'
 const listTab = ref('watchlist')
 const searchInput = ref('')
 // const showConfig = ref(false); // Unused
+
+// Left sidebar collapse
+const leftSidebarCollapsed = ref(false)
+try {
+    const raw = localStorage.getItem('MOLICA_LEFT_SIDEBAR')
+    if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && typeof parsed.collapsed === 'boolean') {
+            leftSidebarCollapsed.value = parsed.collapsed
+        }
+    }
+} catch {
+    // ignore
+}
+
+watch(
+    leftSidebarCollapsed,
+    (v) => {
+        try {
+            localStorage.setItem('MOLICA_LEFT_SIDEBAR', JSON.stringify({ collapsed: !!v }))
+        } catch {
+            // ignore
+        }
+    },
+    { deep: false }
+)
+
+function toggleLeftSidebar() {
+    leftSidebarCollapsed.value = !leftSidebarCollapsed.value
+}
 
 
 // Chart Indicators Config
@@ -28,6 +57,40 @@ const isAnalyzing = ref(false)
 const aiReport = ref(null)
 const t0Signal = ref(null) // Real-time T+0 Signal
 const strategyEngine = new StrategyEngine()
+
+// Right dock state (width + collapse)
+const rightDock = reactive({
+    collapsed: false,
+    width: 360,
+})
+
+try {
+    const raw = localStorage.getItem('MOLICA_RIGHT_DOCK')
+    if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object') {
+            if (typeof parsed.collapsed === 'boolean') rightDock.collapsed = parsed.collapsed
+        }
+    }
+} catch {
+    // ignore
+}
+
+watch(
+    () => ({ collapsed: rightDock.collapsed }),
+    (v) => {
+        try {
+            localStorage.setItem('MOLICA_RIGHT_DOCK', JSON.stringify(v))
+        } catch {
+            // ignore
+        }
+    },
+    { deep: true }
+)
+
+function toggleRightDock() {
+    rightDock.collapsed = !rightDock.collapsed
+}
 
 // Hacker Effect State
 const hackerLines = ref([])
@@ -426,15 +489,16 @@ const renderMinLine = () => {
                     params.forEach(item => {
                         const val = item.value
                         if (item.value == null) return
+                        const marker = item.marker || ''
                         if (item.seriesName === 'Price') {
                             const p = Number(val)
                             const pChange = ((p - effectivePreClose) / effectivePreClose * 100).toFixed(2)
                             const pColor = p >= effectivePreClose ? '#ff4d4f' : '#52c41a'
-                            res += `Price: <b style="color:${pColor}">${p.toFixed(2)}</b> (${pChange}%)<br/>`
+                            res += `${marker} 当前价: <b style="color:${pColor}">${p.toFixed(2)}</b> (${pChange}%)<br/>`
                         } else if (item.seriesName === 'Avg') {
-                            res += `Avg: <b style="color:#faad14">${Number(val).toFixed(2)}</b><br/>`
+                            res += `${marker} 均价: <b style="color:#faad14">${Number(val).toFixed(2)}</b><br/>`
                         } else if (item.seriesName === 'Vol') {
-                            res += `Vol: ${item.value}<br/>`
+                            res += `${marker} 成交量: ${Number(item.value).toFixed(2)}<br/>`
                         }
                     })
                 }
@@ -611,7 +675,35 @@ const renderCandleStick = () => {
         animation: false,
         tooltip: {
             trigger: 'axis',
-            axisPointer: { type: 'cross' }
+            axisPointer: { type: 'cross' },
+            backgroundColor: 'rgba(20, 20, 20, 0.9)',
+            borderColor: '#434343',
+            textStyle: { color: '#f0f0f0', fontSize: 13 },
+            formatter: (params) => {
+                if (!params || !params.length) return ''
+                let res = params[0].axisValue + '<br/>'
+                params.forEach(param => {
+                    const marker = param.marker
+                    let seriesName = param.seriesName
+                    if (seriesName === 'KLine') seriesName = 'K线'
+                    if (seriesName === 'Volume') seriesName = '成交量'
+
+                    if (param.seriesType === 'candlestick') {
+                        res += `${marker} ${seriesName}<br/>`
+                        const v = param.value
+                        res += `&nbsp;&nbsp;开盘价 <b style="float:right;margin-left:20px">${Number(v[1]).toFixed(2)}</b><br/>`
+                        res += `&nbsp;&nbsp;收盘价 <b style="float:right;margin-left:20px">${Number(v[2]).toFixed(2)}</b><br/>`
+                        res += `&nbsp;&nbsp;最低价 <b style="float:right;margin-left:20px">${Number(v[3]).toFixed(2)}</b><br/>`
+                        res += `&nbsp;&nbsp;最高价 <b style="float:right;margin-left:20px">${Number(v[4]).toFixed(2)}</b><br/>`
+                    } else {
+                        let val = Array.isArray(param.value) ? param.value[1] : param.value
+                        if (val != null && !isNaN(Number(val))) {
+                            res += `${marker} ${seriesName} <b style="float:right;margin-left:20px">${Number(val).toFixed(2)}</b><br/>`
+                        }
+                    }
+                })
+                return res
+            }
         },
         axisPointer: { link: { xAxisIndex: 'all' } },
         grid: [
@@ -782,20 +874,20 @@ const getPLPercent = (stock) => {
 </script>
 
 <template>
-    <div class="terminal-layout">
+    <div class="terminal-layout" :class="{ 'left-collapsed': leftSidebarCollapsed }">
         <!-- Sidebar -->
-        <aside class="sidebar">
+        <aside class="sidebar" :class="{ collapsed: leftSidebarCollapsed }" aria-label="左侧栏">
             <div class="brand">
                 <div class="logo">M</div>
-                <div class="title">MOLICA <span class="tag">QUANT</span></div>
+                <div v-if="!leftSidebarCollapsed" class="title">MOLICA <span class="tag">QUANT</span></div>
             </div>
 
-            <div class="nav-tabs">
+            <div class="nav-tabs" v-if="!leftSidebarCollapsed">
                 <div class="tab" :class="{active: listTab === 'watchlist'}" @click="listTab = 'watchlist'">自选监控</div>
                 <div class="tab" :class="{active: listTab === 'holdings'}" @click="listTab = 'holdings'">持仓组合</div>
             </div>
 
-            <div class="stock-list">
+            <div class="stock-list" v-if="!leftSidebarCollapsed">
                 <div v-for="stock in (listTab === 'watchlist' ? watchlist : holdings)" :key="stock.code" class="stock-item" :class="{ active: currentCode === stock.code }" @click="switchStock(stock.code)">
                     <button class="delete-btn" @click.stop="removeStock(stock.code, listTab)">×</button>
                     <div class="row header">
@@ -820,15 +912,26 @@ const getPLPercent = (stock) => {
                     </div>
                 </div>
             </div>
+
+            <div v-else class="sidebar-collapsed-hint">
+                <div class="hint-top">资产列表已收起</div>
+                <div class="hint-sub">点击上方箭头展开</div>
+            </div>
         </aside>
 
         <!-- Main Content -->
         <main class="workspace">
             <!-- Header -->
             <header class="top-bar">
-                <div class="market-badge" v-if="marketStatus" :class="marketStatus.toLowerCase()">
-                    <span class="dot"></span>
-                    <span class="text">{{ statusMap[marketStatus]?.text || 'OFFLINE' }}</span>
+                <div class="top-left">
+                    <button class="topbar-toggle" type="button" @click="toggleLeftSidebar" :title="leftSidebarCollapsed ? '展开左侧栏' : '收起左侧栏'" aria-label="收起或展开左侧栏">
+                        {{ leftSidebarCollapsed ? '›' : '‹' }}
+                    </button>
+
+                    <div class="market-badge" v-if="marketStatus" :class="marketStatus.toLowerCase()">
+                        <span class="dot"></span>
+                        <span class="text">{{ statusMap[marketStatus]?.text || 'OFFLINE' }}</span>
+                    </div>
                 </div>
                 <div class="stock-display">
                     <h1 v-if="currentStock">
@@ -871,13 +974,24 @@ const getPLPercent = (stock) => {
                 </div>
             </div>
 
-            <!-- Chart Container -->
-            <div class="chart-wrapper">
-                <div ref="chartRef" class="chart-canvas"></div>
-            </div> <!-- Context Panel -->
-            <div class="context-panel">
-                <OrderBook :orderBook="orderBook" :currentPrice="currentStock?.price" />
-                <SignalDashboard :t0Signal="t0Signal" :aiReport="aiReport" />
+            <!-- Workspace Split: Main + Right Research Panel -->
+            <div class="workspace-split" :class="{ 'dock-collapsed': rightDock.collapsed }">
+                <section class="workspace-main">
+                    <!-- Chart Container -->
+                    <div class="chart-wrapper">
+                        <div ref="chartRef" class="chart-canvas"></div>
+                    </div>
+                </section>
+
+                <aside v-if="!rightDock.collapsed" class="right-dock" aria-label="研究面板">
+                    <div class="right-dock-inner">
+                        <ResearchPanel :currentStock="currentStock" :marketStatus="marketStatus" :t0Signal="t0Signal" :aiReport="aiReport" :klineData="klineData" />
+                    </div>
+                </aside>
+
+                <button v-else class="dock-toggle dock-toggle-collapsed" type="button" @click="toggleRightDock" title="展开研究面板" aria-label="展开研究面板">
+                    研究
+                </button>
             </div>
         </main> <!-- AI Risk Analysis Modal -->
         <div v-if="showAIModal" class="modal-overlay" @click.self="showAIModal = false">
@@ -974,17 +1088,7 @@ const getPLPercent = (stock) => {
 </template>
 
 <style scoped>
-/* AESTHETIC: Cyberpunk / Bloomberg Terminal / High Contrast */
-:root {
-    --bg-dark: #000000;
-    --bg-panel: #141414;
-    --border: #333;
-    --text-main: #e0e0e0;
-    --text-dim: #888;
-    --color-up: #ff4d4f;
-    --color-down: #52c41a;
-    --accent: #1890ff;
-}
+/* AESTHETIC: restrained cyber terminal (global tokens in theme.css) */
 
 /* Global Scrollbar Hiding */
 ::-webkit-scrollbar {
@@ -999,46 +1103,90 @@ const getPLPercent = (stock) => {
     display: flex;
     height: 100vh;
     width: 100vw;
-    background: #000;
-    color: #e0e0e0;
-    font-family: "SF Mono", "Roboto Mono", Consolas, monospace;
+    box-sizing: border-box;
+    background: transparent;
+    color: var(--text-2);
+    font-family: var(--font-ui);
     overflow: hidden;
+    gap: var(--gap-3);
+    padding: var(--gap-3);
 }
 
 /* Sidebar */
 .sidebar {
     width: 300px;
-    border-right: 1px solid rgba(0, 243, 255, 0.2);
+    flex-shrink: 0;
+    transition: width 0.18s ease;
+    border: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    background: rgba(10, 15, 20, 0.85);
-    box-shadow: 2px 0 20px rgba(0, 0, 0, 0.5);
-    backdrop-filter: blur(10px);
+    background: var(--panel);
+    box-shadow: var(--shadow-2);
+    backdrop-filter: var(--blur);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+}
+
+.sidebar.collapsed {
+    width: 56px;
+    min-width: 56px;
+}
+
+/* Failsafe: ensure expanded state restores full width */
+.sidebar:not(.collapsed) {
+    width: 300px;
+    min-width: 300px;
 }
 .brand {
     padding: 20px;
-    border-bottom: 1px solid rgba(0, 243, 255, 0.1);
+    border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
     gap: 12px;
-    background: linear-gradient(180deg, rgba(0, 243, 255, 0.05), transparent);
+    background: linear-gradient(180deg, rgba(67, 214, 255, 0.08), transparent);
+    position: relative;
+}
+
+.sidebar-collapsed-hint {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 10px 6px;
+    color: var(--text-3);
+    text-align: center;
+}
+
+.sidebar-collapsed-hint .hint-top {
+    font-size: 11px;
+    line-height: 1.3;
+}
+
+.sidebar-collapsed-hint .hint-sub {
+    margin-top: 6px;
+    font-size: 10px;
+    opacity: 0.75;
+    line-height: 1.3;
 }
 .brand .logo {
     width: 24px;
     height: 24px;
-    background: #00f3ff;
-    color: #000;
+    background: var(--accent);
+    color: #001018;
     font-weight: bold;
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 0 10px #00f3ff;
+    box-shadow: 0 0 0 1px rgba(67, 214, 255, 0.35),
+        0 0 18px rgba(67, 214, 255, 0.18);
+    border-radius: 8px;
 }
 .brand .tag {
     font-size: 10px;
-    background: rgba(0, 243, 255, 0.1);
-    color: #00f3ff;
-    border: 1px solid rgba(0, 243, 255, 0.3);
+    background: rgba(67, 214, 255, 0.1);
+    color: rgba(235, 245, 255, 0.9);
+    border: 1px solid rgba(67, 214, 255, 0.25);
     padding: 2px 4px;
     border-radius: 0;
     margin-left: 8px;
@@ -1048,7 +1196,7 @@ const getPLPercent = (stock) => {
 
 .nav-tabs {
     display: flex;
-    border-bottom: 1px solid rgba(0, 243, 255, 0.1);
+    border-bottom: 1px solid var(--border);
 }
 .nav-tabs .tab {
     flex: 1;
@@ -1056,22 +1204,21 @@ const getPLPercent = (stock) => {
     padding: 12px;
     font-size: 12px;
     cursor: pointer;
-    color: #666;
+    color: var(--text-3);
     transition: all 0.3s;
     letter-spacing: 1px;
     text-transform: uppercase;
     border-bottom: 2px solid transparent;
 }
 .nav-tabs .tab:hover {
-    color: #00f3ff;
-    background: rgba(0, 243, 255, 0.05);
-    text-shadow: 0 0 5px rgba(0, 243, 255, 0.5);
+    color: var(--text-1);
+    background: rgba(67, 214, 255, 0.06);
 }
 .nav-tabs .tab.active {
-    color: #00f3ff;
-    border-bottom: 2px solid #00f3ff;
-    background: rgba(0, 243, 255, 0.1);
-    box-shadow: inset 0 -10px 20px -10px rgba(0, 243, 255, 0.2);
+    color: var(--text-1);
+    border-bottom: 2px solid rgba(67, 214, 255, 0.65);
+    background: rgba(67, 214, 255, 0.1);
+    box-shadow: inset 0 -10px 20px -10px rgba(67, 214, 255, 0.18);
     font-weight: 700;
 }
 
@@ -1089,14 +1236,14 @@ const getPLPercent = (stock) => {
     position: relative;
     padding: 12px 16px;
     padding-right: 40px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    border-bottom: 1px solid rgba(120, 180, 255, 0.08);
     cursor: pointer;
     transition: all 0.2s ease;
     overflow: hidden;
 }
 .stock-item:hover {
-    background: rgba(0, 243, 255, 0.05);
-    border-left: 2px solid rgba(0, 243, 255, 0.5);
+    background: rgba(67, 214, 255, 0.06);
+    border-left: 2px solid rgba(67, 214, 255, 0.45);
 }
 
 /* 美学升级：滑动式删除抽屉 (Slide-out Drawer) */
@@ -1172,16 +1319,102 @@ const getPLPercent = (stock) => {
     flex: 1;
     display: flex;
     flex-direction: column;
+    min-width: 0;
+}
+
+.workspace-split {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    min-width: 0;
+    gap: var(--gap-3);
+    position: relative;
+}
+
+.dock-toggle {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 3;
+
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(120, 180, 255, 0.25);
+    background: rgba(0, 0, 0, 0.35);
+    backdrop-filter: var(--blur);
+    color: var(--text-2);
+    font-size: 12px;
+    cursor: pointer;
+}
+.dock-toggle:hover {
+    color: var(--text-1);
+    border-color: rgba(67, 214, 255, 0.45);
+    box-shadow: 0 0 0 2px rgba(67, 214, 255, 0.12);
+}
+
+.right-dock {
+    position: relative;
+}
+
+.right-dock-inner {
+    padding-top: 0;
+}
+
+.dock-toggle-collapsed {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 5;
+}
+
+.workspace-main {
+    flex: 1;
+    display: flex;
+    min-width: 0;
+    min-height: 0;
 }
 .top-bar {
-    height: 64px;
+    min-height: 64px;
+    height: auto;
     border-bottom: 1px solid #333;
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
-    padding: 0 24px;
+    padding: 10px 24px;
+    gap: 12px;
     background: #0a0a0a;
 }
+.top-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.topbar-toggle {
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+    border: 1px solid rgba(120, 180, 255, 0.25);
+    background: rgba(0, 0, 0, 0.35);
+    color: var(--text-2);
+    cursor: pointer;
+    backdrop-filter: var(--blur);
+}
+.topbar-toggle:hover {
+    border-color: rgba(67, 214, 255, 0.45);
+    color: var(--text-1);
+    box-shadow: 0 0 0 2px rgba(67, 214, 255, 0.12);
+}
+
+.controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+
 .stock-display h1 {
     margin: 0;
     font-size: 18px;
@@ -1192,25 +1425,6 @@ const getPLPercent = (stock) => {
     color: #666;
 }
 
-.controls {
-    display: flex;
-    gap: 16px;
-    align-items: center;
-}
-.period-selector {
-    display: flex;
-    border: 1px solid #333;
-    border-radius: 2px;
-}
-.period-selector button {
-    background: transparent;
-    border: none;
-    color: #666;
-    padding: 6px 12px;
-    cursor: pointer;
-    font-family: inherit;
-    font-size: 12px;
-}
 .period-selector button:hover {
     color: #fff;
 }
@@ -1234,14 +1448,39 @@ const getPLPercent = (stock) => {
 
 /* Chart */
 .chart-wrapper {
-    flex: 3;
+    flex: 1;
     background: #141414;
     position: relative;
     border-bottom: 1px solid #333;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
 }
 .chart-canvas {
     width: 100%;
     height: 100%;
+}
+
+/* Right Dock (TradingView-like) */
+.right-dock {
+    width: 360px;
+    min-width: 320px;
+    max-width: 520px;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    box-shadow: var(--shadow-2);
+    backdrop-filter: var(--blur);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    display: flex;
+    min-height: 0;
+}
+
+.right-dock-inner {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
 }
 
 /* Context Panel */

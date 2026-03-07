@@ -1,0 +1,148 @@
+:root {
+    /* Surfaces */
+    --bg-0: #05080a;
+    --bg-1: #070c10;
+    --bg-2: #0b1218;
+    --panel: rgba(10, 16, 22, 0.78);
+    --panel-strong: rgba(10, 16, 22, 0.92);
+
+    /* Borders & glow */
+    --border: rgba(120, 180, 255, 0.12);
+    --border-strong: rgba(120, 180, 255, 0.22);
+    --glow-cyan: rgba(64, 214, 255, 0.18);
+    --glow-magenta: rgba(255, 77, 255, 0.1);
+
+    /* Text */
+    --text-1: rgba(235, 245, 255, 0.92);
+    --text-2: rgba(235, 245, 255, 0.72);
+    --text-3: rgba(235, 245, 255, 0.52);
+
+    /* Accents */
+    --accent: #43d6ff;
+    --accent-2: #b46bff;
+    --success: #3ee28f;
+    --warning: #ffcc66;
+    --danger: #ff5468;
+
+    /* Sizing */
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --gap-1: 8px;
+    --gap-2: 12px;
+    --gap-3: 16px;
+    --gap-4: 20px;
+
+    /* Effects */
+    --shadow-1: 0 12px 40px rgba(0, 0, 0, 0.45);
+    --shadow-2: 0 10px 22px rgba(0, 0, 0, 0.3);
+    --blur: blur(10px);
+
+    /* Typography */
+    --font-ui: "Rajdhani", "Segoe UI", "Roboto", "Helvetica Neue", Arial,
+        sans-serif;
+    --font-mono: "Share Tech Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
+        Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+html,
+body {
+    height: 100%;
+    background: var(--bg-0);
+    color: var(--text-2);
+}
+
+/* Background layer (doesn't interfere with pointer events) */
+body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(
+            1200px 700px at 12% 18%,
+            rgba(67, 214, 255, 0.1),
+            transparent 60%
+        ),
+        radial-gradient(
+            1000px 700px at 82% 24%,
+            rgba(180, 107, 255, 0.1),
+            transparent 62%
+        ),
+        linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.22) 50%),
+        linear-gradient(
+            90deg,
+            rgba(255, 0, 0, 0.04),
+            rgba(0, 255, 0, 0.015),
+            rgba(0, 0, 255, 0.04)
+        );
+    background-size: auto, auto, 100% 2px, 3px 100%;
+    opacity: 0.95;
+}
+
+#app {
+    height: 100%;
+    font-family: var(--font-ui);
+}
+
+/* Reusable primitives */
+.m-panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-2);
+    backdrop-filter: var(--blur);
+}
+
+.m-panel--strong {
+    background: var(--panel-strong);
+    border-color: var(--border-strong);
+}
+
+.m-title {
+    color: var(--text-1);
+    letter-spacing: 0.5px;
+}
+
+.m-subtle {
+    color: var(--text-3);
+}
+
+.m-divider {
+    height: 1px;
+    background: linear-gradient(
+        90deg,
+        transparent,
+        var(--border-strong),
+        transparent
+    );
+}
+
+.m-btn {
+    border: 1px solid var(--border);
+    background: rgba(10, 16, 22, 0.55);
+    color: var(--text-1);
+    border-radius: 10px;
+    padding: 8px 10px;
+    transition: transform 120ms ease, border-color 120ms ease,
+        box-shadow 120ms ease;
+}
+
+.m-btn:hover {
+    transform: translateY(-1px);
+    border-color: rgba(67, 214, 255, 0.35);
+    box-shadow: 0 0 0 1px rgba(67, 214, 255, 0.08),
+        0 18px 50px rgba(0, 0, 0, 0.35);
+}
+
+.m-input {
+    background: rgba(10, 16, 22, 0.4);
+    border: 1px solid var(--border);
+    color: var(--text-1);
+    border-radius: 10px;
+    padding: 8px 10px;
+    outline: none;
+}
+
+.m-input:focus {
+    border-color: rgba(67, 214, 255, 0.4);
+    box-shadow: 0 0 0 3px rgba(67, 214, 255, 0.1);
+}
