@@ -24,6 +24,13 @@
     --warning: #ffcc66;
     --danger: #ff5468;
 
+    /* A-Share: 红涨绿跌 */
+    --color-up: #ff3333;
+    --color-down: #00cc00;
+    --color-neutral: #aaaaaa;
+    --color-alert: #ff003c;
+    --color-cyan: #00f3ff;
+
     /* Sizing */
     --radius-sm: 8px;
     --radius-md: 12px;

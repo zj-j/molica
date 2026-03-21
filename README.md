@@ -19,7 +19,7 @@
 ![Terminal UI](public/screenshots/immersive_ui.png)
 
 -   **Cyberpunk / Bloomberg 风格 UI**: 深色高对比度界面，霓虹配色，专为长时间盯盘设计。
--   **Hacker Matrix Effects**: 独特的“骇客模式”数据加载动画，模拟量化核心运算过程。
+-   **Hacker Matrix Effects**: 独特的"骇客模式"数据加载动画，模拟量化核心运算过程。
 -   **响应式布局**: 支持桌面端宽屏与移动端适配。
 
 ### 2. 深度市场数据 (Market Depth)
@@ -39,78 +39,87 @@
 
 -   **DeepSeek R1 集成**: 内置模拟的大模型推理接口，生成结构化的个股风险评估报告。
 -   **T+0 实时信号**: 基于 `StrategyEngine` 算法，盘中实时捕捉买卖点（Flash Alert）。
+-   **8 大量化策略**: 趋势分级、量价形态、K线形态、箱体震荡、缠论、波浪理论、情绪周期、龙头策略。
 -   **智能研报缓存 (Smart Cache v2)**:
     -   本地持久化存储 AI 报告，支持 TTL 过期机制。
     -   价格波动监测：当价格偏离 >2% 时自动触发重新分析。
 
-### 4. 组合管理 (Portfolio Management)
+### 4. 风险管理 (Risk Management)
 
--   **自选股监控**: 快速切换不同标的。
--   **持仓盈亏追踪**: 实时计算预估盈亏比例。
--   **模拟交易录入**: 提供简单的持仓成本录入功能。
+-   **多级止损引擎**: 固定止损 + ATR 动态止损 + 移动止损 + 分批止盈。
+-   **仓位管理**: Kelly 公式建议仓位，集中度预警。
+-   **风险度量**: 胜率、盈亏比、最大回撤、CVaR、Sortino 比率。
+-   **自选股监控**: 快速切换不同标的，实时批量行情刷新。
+-   **持仓盈亏追踪**: 实时计算预估盈亏比例，权益曲线记录。
 
 ---
 
 ## 🧩 组件架构 (Component Architecture)
 
-项目采用 **Vue 3 Composition API** 进行重构，实现了高度模块化：
+项目采用 **Vue 3 Composition API** + **Composable 模式**，实现了高度模块化：
 
 ```
 src/
 ├── components/
-│   ├── StockTerminal.vue       # [核心] 终端主控容器，负责状态统筹与布局
-│   ├── StrategyRadar.vue       # [即将推出] 策略雷达图
-│   └── terminal/               # [子模块] 终端功能区域拆分
-│       ├── OrderBook.vue       # 市场深度组件 (L2买卖盘/挂单墙)
-│       └── SignalDashboard.vue # AI信号仪表盘 (闪烁警报/信心指数/研报摘要)
+│   ├── StockTerminal.vue           # 终端主控容器 (薄壳，~150行)
+│   └── terminal/
+│       ├── AIAnalysisModal.vue     # AI 分析弹窗
+│       ├── NewsPanel.vue           # 新闻面板
+│       ├── OrderBook.vue           # 市场深度 (L2买卖盘)
+│       ├── PositionModal.vue       # 持仓编辑弹窗
+│       ├── ResearchPanel.vue       # 研究面板 (薄壳)
+│       ├── RiskConfigModal.vue     # 风控参数配置
+│       ├── SidebarMarket.vue       # 侧栏大盘指数
+│       ├── SidebarWatchlist.vue    # 侧栏自选列表
+│       ├── SignalDashboard.vue     # AI信号仪表盘
+│       └── rp/                     # ResearchPanel 子组件
+│           ├── RpSignalHeader.vue  # 信号头部 + 操作建议
+│           ├── RpTrendForecast.vue # 趋势预测
+│           ├── RpSentimentCycle.vue# 情绪周期
+│           ├── RpSignalComposition.vue # 信号组成
+│           ├── RpStructureAnalysis.vue # 结构分析
+│           └── RpDragonHead.vue    # 龙头特征
 ├── composables/
-│   └── useMarketData.js        # [Hook] 统一管理市场数据流 (WebSocket/Polling)
+│   ├── useMarketData.js            # 行情数据获取与轮询
+│   ├── usePortfolio.js             # 持仓、风控、交易记录
+│   ├── useChartRenderer.js         # ECharts 图表渲染
+│   ├── useAIAnalysis.js            # AI 分析流程 + SmartCache
+│   ├── useT0Signal.js              # T+0 策略信号
+│   ├── useSidebarData.js           # 侧栏数据 (指数/新闻)
+│   └── useSidebarLayout.js         # 侧栏折叠状态
 ├── services/
-│   ├── aiService.js            # LLM 接口服务与 Prompt 工程
-│   ├── strategyEngine.js       # 本地量化策略算法 (SMA/RSI/Trend)
-│   └── stockApi.js             # 模拟行情数据源提供者
+│   ├── aiService.js                # LLM 接口 + Prompt 工程
+│   ├── strategyEngine.js           # 策略引擎 (聚合8大策略)
+│   ├── stockApi.js                 # 行情数据源 (东财/新浪 JSONP)
+│   ├── riskManager.js              # 风险管理核心模块
+│   └── backtestEngine.js           # 回测引擎
+├── strategies/                     # 独立策略模块
+│   ├── index.js                    # 策略注册表
+│   ├── trendClassifier.js          # 趋势分级
+│   ├── volumePatterns.js           # 量价形态
+│   ├── candlestickPatterns.js      # K线形态
+│   ├── boxOscillation.js           # 箱体震荡
+│   ├── chanTheory.js               # 缠论
+│   ├── elliottWave.js              # 波浪理论
+│   ├── sentimentCycle.js           # 情绪周期
+│   └── dragonHead.js               # 龙头策略
 └── utils/
-    ├── ChartController.js      # ECharts 实例封装，解耦图表逻辑
-    └── indicator.js            # 技术指标计算库 (MA/MACD/KDJ)
+    ├── ChartController.js          # ECharts 实例封装
+    ├── indicators.js               # 技术指标 (MA/MACD/KDJ/RSI/BOLL/ATR)
+    ├── format.js                   # 格式化工具
+    └── behavioralFactors.js        # 行为因子
 ```
-
-### 核心组件说明
-
-#### `<StockTerminal />`
-
-应用的主入口，类似于操作系统的 Desktop。它负责：
-
--   协调全局状态（当前股票、K 线数据、用户持仓）。
--   管理弹窗（AI 模态框、持仓编辑）。
--   响应周期切换（分时/日 K/周 K）。
-
-#### `<OrderBook />`
-
-**位置**: 右侧面板上部
-**功能**:
-
--   接收 `orderBook` 数据对象。
--   计算最大挂单量 `maxDepthVol` 以绘制深度背景条。
--   渲染类似于专业交易软件的 "Sci-Fi" 风格买卖盘列表。
-
-#### `<SignalDashboard />`
-
-**位置**: 右侧面板下部
-**功能**:
-
--   **Flash Alert**: 当 `T+0 Signal` 触发时，显示呼吸灯动画卡片。
--   **Verdict Display**: 展示 AI 的综合评分、建议方向（做多/做空/持有）及信心指数。
--   视觉上采用 "Quant Intervention" 风格设计。
 
 ---
 
 ## 🛠️ 技术栈 (Tech Stack)
 
--   **Frontend Framework**: Vue.js 3
--   **State Management**: Vue Reactivity System (`ref`, `reactive`, `watch`)
--   **Visualization**: Apache ECharts 5.x
--   **CSS Pre-processor**: Scoped CSS (Native)
+-   **Frontend Framework**: Vue.js 3 (Composition API)
+-   **State Management**: Composable 模式 (`ref`, `watch`, `computed`)
+-   **Visualization**: Apache ECharts 6.x
+-   **CSS**: Scoped CSS + CSS Variables (Design Tokens)
 -   **Build Tool**: Vue CLI / Webpack
+-   **Testing**: Vitest + jsdom
 
 ---
 
@@ -130,13 +139,15 @@ git clone https://github.com/your-repo/molica-quant.git
 npm install
 
 # 3. 启动开发服务器
-npm run serve
+npm run dev
+
+# 4. 运行测试
+npm test
 ```
 
 ### 构建部署
 
 ```bash
-# 编译生产环境代码
 npm run build
 ```
 
@@ -147,7 +158,10 @@ npm run build
 -   [x] 基础行情终端 (K 线/分时)
 -   [x] AI 风险评估报告接入
 -   [x] 组件化重构 (Terminal Split)
--   [ ] **Strategy Radar**: 多维因子分析雷达图
+-   [x] Composable 状态解耦
+-   [x] 8 大量化策略引擎
+-   [x] 风险管理模块 (止损/仓位/度量)
+-   [x] 单元测试覆盖 (Vitest)
 -   [ ] **Backtest Mode**: 历史数据回测功能
 -   [ ] **Real WebSocket**: 接入真实交易所 WebSocket 数据
 

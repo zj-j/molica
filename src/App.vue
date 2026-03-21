@@ -1,13 +1,13 @@
 <template>
-    <StockTerminal />
+    <AppShell />
 </template>
 <script>
-import StockTerminal from './components/StockTerminal.vue'
+import AppShell from './components/AppShell.vue'
 
 export default {
     name: 'App',
     components: {
-        StockTerminal
+        AppShell
     }
 }
 </script>

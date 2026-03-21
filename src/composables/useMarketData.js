@@ -4,342 +4,285 @@ import {
     fetchKlineData,
     searchStocks,
     fetchOrderBook,
+    fetchBatchQuotes,
 } from "@/services/stockApi";
+import { normalizeMinData, normalizeKlineData } from "@/utils/format";
+import { usePortfolio } from "@/composables/usePortfolio";
 
 /**
  * useMarketData
- * 负责数据的获取、轮询和标准化，充当 ViewModel 层
+ * 负责数据的获取、轮询和标准化，充当 ViewModel 层（单例模式，跨路由共享状态）
  */
+
+// --- 模块级单例 refs ---
+const watchlist = ref(
+    JSON.parse(localStorage.getItem("molica_watchlist") || '[]'),
+)
+const currentCode = ref("")
+const currentPeriod = ref("min")
+const currentStock = ref(null)
+const klineData = ref([])
+const orderBook = ref(null)
+const marketStatus = ref("CLOSED")
+const isPolling = ref(false)
+
+// --- 持久化（只注册一次）---
+watch(watchlist, (v) => localStorage.setItem("molica_watchlist", JSON.stringify(v)))
+
+// --- 非响应式内部状态 ---
+let pollTimer = null
+let lastDataSignature = null
+let abortController = null
+
 export function useMarketData() {
-    // 4. Persistence: Load from localStorage or use default
-    const savedWatchlist = localStorage.getItem("molica_watchlist");
-    const savedHoldings = localStorage.getItem("molica_holdings");
+    const portfolio = usePortfolio()
 
-    const watchlist = ref(
-        savedWatchlist
-            ? JSON.parse(savedWatchlist)
-            : [
-                  {
-                      code: "002131",
-                      name: "利欧股份",
-                      price: 2.33,
-                      preClose: 2.25,
-                  },
-                  {
-                      code: "600519",
-                      name: "贵州茅台",
-                      price: 1750.0,
-                      preClose: 1740.0,
-                  },
-                  {
-                      code: "300750",
-                      name: "宁德时代",
-                      price: 220.5,
-                      preClose: 215.0,
-                  },
-              ],
-    );
+    const abortPending = () => {
+        if (abortController) {
+            abortController.abort()
+            abortController = null
+        }
+    }
 
-    const holdings = ref(
-        savedHoldings
-            ? JSON.parse(savedHoldings)
-            : [
-                  {
-                      code: "002131",
-                      name: "利欧股份",
-                      price: 2.33,
-                      preClose: 2.25,
-                      cost: 2.1,
-                      amount: 10000,
-                  },
-                  {
-                      code: "601138",
-                      name: "工业富联",
-                      price: 22.5,
-                      preClose: 21.8,
-                      cost: 24.0,
-                      amount: 2000,
-                  },
-              ],
-    );
-
-    // Persistence: Watch and Save
-    watch(
-        watchlist,
-        (newVal) => {
-            localStorage.setItem("molica_watchlist", JSON.stringify(newVal));
-        },
-        { deep: true },
-    );
-
-    watch(
-        holdings,
-        (newVal) => {
-            localStorage.setItem("molica_holdings", JSON.stringify(newVal));
-        },
-        { deep: true },
-    );
-
-    const currentCode = ref("");
-    const currentPeriod = ref("min"); // 当前周期
-    const currentStock = ref(null);
-    const klineData = ref([]); // 统一存储当前图表数据
-    const orderBook = ref(null); // 五档行情
-    const marketStatus = ref("CLOSED"); // CLOSED, PRE, TRADING, BREAK
-    const isPolling = ref(false);
-    let pollTimer = null;
-    let lastDataSignature = null; // Performance: Deduplication signature
-
-    // 初始化
-    const initMockData = () => {
-        // 如果有缓存或API，这里加载
-    };
-
-    // 切换股票或周期
     const switchStock = async (
         code = currentCode.value,
         period = currentPeriod.value,
     ) => {
-        currentCode.value = code;
-        currentPeriod.value = period; // 更新周期状态
+        abortPending()
+        currentCode.value = code
+        currentPeriod.value = period
 
-        const stock = [...watchlist.value, ...holdings.value].find(
+        const stock = [...watchlist.value, ...portfolio.holdings.value].find(
             (s) => s.code === code,
-        );
+        )
         if (stock) {
-            currentStock.value = stock;
+            currentStock.value = stock
         } else {
-            // 如果不在列表里，构建临时对象
             if (!currentStock.value || currentStock.value.code !== code) {
                 currentStock.value = {
                     code,
                     name: "Loading...",
                     price: 0,
                     preClose: 0,
-                };
+                }
             }
         }
-        lastDataSignature = null; // Reset signature on switch
-        await updateData();
-    };
+        lastDataSignature = null
+        await updateData()
+    }
 
     const updateData = async () => {
-        if (!currentCode.value) return;
+        if (!currentCode.value) return
+
+        abortPending()
+        abortController = new AbortController()
+        const { signal } = abortController
 
         try {
-            // Always Fetch Order Book (Real-time)
-            const book = await fetchOrderBook(currentCode.value);
+            const book = await fetchOrderBook(currentCode.value)
+            if (signal.aborted) return
             if (book) {
-                orderBook.value = book;
-                // Also update current price immediately from book if available
+                orderBook.value = book
                 if (currentStock.value && book.price > 0) {
-                    currentStock.value.price = book.price;
+                    currentStock.value = { ...currentStock.value, price: book.price }
                 }
             }
 
             if (currentPeriod.value === "min") {
-                // 1. 获取分时数据
-                const { data, prePrice } = await fetchMinData(
-                    currentCode.value,
-                );
+                const { data, prePrice } = await fetchMinData(currentCode.value)
+                if (signal.aborted) return
 
-                // Performance Optimization: Deduplication
-                const lastBar = data.length > 0 ? data[data.length - 1] : null;
+                const lastBar = data.length > 0 ? data[data.length - 1] : null
                 const newSignature = `MIN|${prePrice}|${data.length}|${
-                    lastBar
-                        ? lastBar.time + "_" + lastBar.vol + "_" + lastBar.price
-                        : "empty"
-                }`;
+                    lastBar ? lastBar.time + "_" + lastBar.vol + "_" + lastBar.price : "empty"
+                }`
 
-                if (newSignature === lastDataSignature) return;
-                lastDataSignature = newSignature;
+                if (newSignature === lastDataSignature) return
+                lastDataSignature = newSignature
 
                 if (currentStock.value) {
-                    currentStock.value.preClose = prePrice;
+                    currentStock.value = { ...currentStock.value, preClose: prePrice }
                     if (data.length > 0) {
-                        currentStock.value.price = data[data.length - 1].price;
+                        currentStock.value = { ...currentStock.value, price: data[data.length - 1].price }
                     }
                 }
 
-                // Transform: [time, open, close, low, high, vol, avg]
-                klineData.value = data.map((item) => [
-                    item.time,
-                    item.price, // open
-                    item.price, // close
-                    item.price, // low
-                    item.price, // high
-                    item.vol,
-                    item.avg, // index 6
-                ]);
+                klineData.value = normalizeMinData(data)
             } else {
-                // 2. 获取 K线数据 (日/周/月)
-                const data = await fetchKlineData(
-                    currentCode.value,
-                    currentPeriod.value,
-                );
+                const data = await fetchKlineData(currentCode.value, currentPeriod.value)
+                if (signal.aborted) return
 
-                // Performance Optimization: Deduplication
-                const lastBar = data.length > 0 ? data[data.length - 1] : null;
-                // data item: [date, open, close, high, low, vol]
-                const newSignature = `KLINE|${currentPeriod.value}|${
-                    data.length
-                }|${lastBar ? lastBar[0] + "_" + lastBar[2] : "empty"}`;
+                const lastBar = data.length > 0 ? data[data.length - 1] : null
+                const newSignature = `KLINE|${currentPeriod.value}|${data.length}|${
+                    lastBar ? lastBar[0] + "_" + lastBar[2] : "empty"
+                }`
 
-                if (newSignature === lastDataSignature) return;
-                lastDataSignature = newSignature;
+                if (newSignature === lastDataSignature) return
+                lastDataSignature = newSignature
 
                 if (data.length > 0) {
-                    const lastBar = data[data.length - 1];
+                    const last = data[data.length - 1]
                     if (currentStock.value) {
-                        currentStock.value.price = lastBar[2]; // close
+                        currentStock.value = { ...currentStock.value, price: last[2] }
                     }
                 }
 
-                // Standardize: [time, open, close, low, high, vol]
-                klineData.value = data.map((d) => [
-                    d[0], // time
-                    d[1], // open
-                    d[2], // close
-                    d[4], // low (from index 4)
-                    d[3], // high (from index 3)
-                    d[5], // vol
-                ]);
+                klineData.value = normalizeKlineData(data)
             }
         } catch (e) {
-            console.error("Fetch Data Failed:", e);
+            if (e.name === 'AbortError') return
+            console.error("Fetch Data Failed:", e)
         }
-    };
+    }
+
+    const refreshWatchlistQuotes = async () => {
+        const codes = watchlist.value.map((s) => s.code).filter(Boolean)
+        if (codes.length === 0) return
+        try {
+            const quotes = await fetchBatchQuotes(codes)
+            if (!quotes || Object.keys(quotes).length === 0) return
+            watchlist.value = watchlist.value.map((s) => {
+                const q = quotes[s.code]
+                if (!q) return s
+                return {
+                    ...s,
+                    price: q.price || s.price,
+                    preClose: q.preClose || s.preClose,
+                    name: q.name || s.name,
+                }
+            })
+        } catch (e) {
+            console.warn("refreshWatchlistQuotes error:", e)
+        }
+    }
 
     const checkMarketStatus = () => {
-        const now = new Date();
-        const day = now.getDay();
-        if (day === 0 || day === 6) return "CLOSED"; // 周末
+        const now = new Date()
+        const day = now.getDay()
+        if (day === 0 || day === 6) return "CLOSED"
 
-        const hours = now.getHours();
-        const minutes = now.getMinutes();
-        const t = hours * 100 + minutes;
+        const hours = now.getHours()
+        const minutes = now.getMinutes()
+        const t = hours * 100 + minutes
 
-        if (t >= 915 && t < 930) return "PRE"; // 集合竞价
-        if (t >= 930 && t < 1130) return "TRADING"; // 早盘
-        if (t >= 1130 && t < 1300) return "BREAK"; // 午休
-        if (t >= 1300 && t < 1500) return "TRADING"; // 午盘
-        return "CLOSED";
-    };
+        if (t >= 915 && t < 930) return "PRE"
+        if (t >= 930 && t < 1130) return "TRADING"
+        if (t >= 1130 && t < 1300) return "BREAK"
+        if (t >= 1300 && t < 1500) return "TRADING"
+        return "CLOSED"
+    }
 
     const startPolling = () => {
-        if (isPolling.value) return;
-        isPolling.value = true;
+        if (isPolling.value) return
+        isPolling.value = true
 
         const loop = async () => {
-            if (!isPolling.value) return;
+            if (!isPolling.value) return
 
-            // 1. Check Status
-            marketStatus.value = checkMarketStatus();
+            // 页面不可见时跳过网络请求，只调度下次检查
+            if (typeof document !== 'undefined' && document.hidden) {
+                pollTimer = setTimeout(loop, 10000)
+                return
+            }
 
-            // 2. Fetch Data
+            marketStatus.value = checkMarketStatus()
+
             try {
-                await updateData();
+                await Promise.all([updateData(), refreshWatchlistQuotes()])
+                if (marketStatus.value === "TRADING") {
+                    portfolio.scanPositionRisks()
+                }
             } catch (e) {
-                console.error("Polling error:", e);
+                console.error("Polling error:", e)
             }
 
-            // 3. Schedule next run based on status
-            if (!isPolling.value) return;
+            if (!isPolling.value) return
 
-            let interval = 10000;
-            const s = marketStatus.value;
+            let interval = 10000
+            const s = marketStatus.value
             if (s === "TRADING" || s === "PRE") {
-                interval = 1000; // ★ Ultra-Fast Polling (1s) during active market
+                interval = 5000
             } else if (s === "BREAK") {
-                interval = 60000; // 午休 (1min)
+                interval = 60000
             } else {
-                interval = 30000; // 休市 (30s)
+                interval = 120000
             }
 
-            pollTimer = setTimeout(loop, interval);
-        };
+            pollTimer = setTimeout(loop, interval)
+        }
 
-        loop();
-    };
+        loop()
+    }
+
+    const stopPolling = () => {
+        isPolling.value = false
+        abortPending()
+        if (pollTimer) {
+            clearTimeout(pollTimer)
+            pollTimer = null
+        }
+    }
 
     const searchAndAddStock = async (query) => {
-        if (!query) return null;
+        if (!query) return null
 
-        // 尝试模糊搜索
-        const results = await searchStocks(query);
-        if (results.length === 0) return null;
+        const results = await searchStocks(query)
+        if (results.length === 0) return null
 
-        // 默认取第一个匹配项 (最相关)
-        // 也可以优化逻辑：如果 query 是 6 位数字，优先找完全匹配的
-        const target = results[0];
-        const code = target.code;
+        const target = results[0]
+        const code = target.code
 
-        // 查重
-        const exists = [...watchlist.value, ...holdings.value].find(
+        const exists = [...watchlist.value, ...portfolio.holdings.value].find(
             (s) => s.code === code,
-        );
-        if (exists) return exists;
+        )
+        if (exists) return exists
 
-        const newStock = {
-            code,
-            name: target.name,
-            price: 0,
-            preClose: 0,
-        };
-        watchlist.value.unshift(newStock);
-        return newStock;
-    };
+        const newStock = { code, name: target.name, price: 0, preClose: 0 }
+        watchlist.value = [newStock, ...watchlist.value]
+        return newStock
+    }
 
-    // New: Update or Add to Holdings
     const updateHolding = (code, cost, amount) => {
-        const index = holdings.value.findIndex((h) => h.code === code);
+        const index = portfolio.holdings.value.findIndex((h) => h.code === code)
         if (index >= 0) {
-            // Update existing
-            holdings.value[index].cost = parseFloat(cost);
-            holdings.value[index].amount = parseInt(amount);
+            portfolio.holdings.value = portfolio.holdings.value.map((h, i) =>
+                i === index
+                    ? { ...h, cost: parseFloat(cost), amount: parseInt(amount) }
+                    : h
+            )
         } else {
-            // Add new from watchlist or current
-            const stock =
-                watchlist.value.find((s) => s.code === code) ||
-                currentStock.value;
+            const stock = watchlist.value.find((s) => s.code === code) || currentStock.value
             if (stock && stock.code === code) {
-                holdings.value.push({
-                    ...stock,
-                    cost: parseFloat(cost),
-                    amount: parseInt(amount),
-                });
+                portfolio.holdings.value = [
+                    ...portfolio.holdings.value,
+                    { ...stock, cost: parseFloat(cost), amount: parseInt(amount) },
+                ]
             }
         }
-    };
+    }
 
     const removeStock = (code, listType) => {
         if (listType === "watchlist") {
-            watchlist.value = watchlist.value.filter((s) => s.code !== code);
+            watchlist.value = watchlist.value.filter((s) => s.code !== code)
         } else if (listType === "holdings") {
-            holdings.value = holdings.value.filter((s) => s.code !== code);
+            portfolio.holdings.value = portfolio.holdings.value.filter((s) => s.code !== code)
         }
-    };
-
-    const stopPolling = () => {
-        isPolling.value = false;
-        if (pollTimer) clearTimeout(pollTimer);
-    };
+    }
 
     return {
         watchlist,
-        holdings,
         currentCode,
         currentStock,
         klineData,
-        orderBook, // Exported
+        orderBook,
         marketStatus,
         isPolling,
-        initMockData,
         switchStock,
         startPolling,
         stopPolling,
         searchAndAddStock,
         updateHolding,
         removeStock,
-    };
+        ...portfolio,
+    }
 }

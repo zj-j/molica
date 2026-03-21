@@ -49,6 +49,17 @@ module.exports = defineConfig({
                 pathRewrite: { "^/api-news": "" },
                 headers: { Referer: "https://so.eastmoney.com/" },
             },
+            // 5. 财联社/雪球代理（通过本地 proxy-server.js）
+            "/api-cls": {
+                target: "http://localhost:3001",
+                changeOrigin: true,
+                pathRewrite: { "^/api-cls/telegraph": "/cls/telegraph" },
+            },
+            "/api-xueqiu": {
+                target: "http://localhost:3001",
+                changeOrigin: true,
+                pathRewrite: { "^/api-xueqiu": "/xueqiu" },
+            },
         },
     },
 });

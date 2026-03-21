@@ -59,3 +59,6 @@ pnpm-debug.log*
 .github/
 # Backup files
 *.bak
+
+# Cookie cache
+.cookie-cache.json

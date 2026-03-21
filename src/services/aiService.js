@@ -8,10 +8,11 @@ import {
 // ==============================================================================
 // 配置区：DeepSeek API
 // ==============================================================================
-// 使用 VUE_APP_ 前缀的环境变量 (Vue CLI 默认支持)
-const API_KEY =
-    process.env.VUE_APP_DEEPSEEK_API_KEY ||
-    "sk-aeed7c4f00b84525b9f16bf2f47d05d6"; // Fallback to demo key if env missing
+// 必须在 .env.local 中设置 VUE_APP_DEEPSEEK_API_KEY=sk-xxx
+const API_KEY = process.env.VUE_APP_DEEPSEEK_API_KEY;
+if (!API_KEY) {
+    console.error("[aiService] VUE_APP_DEEPSEEK_API_KEY 未配置，AI 分析功能不可用。请在 .env.local 中设置该变量。");
+}
 
 const LLM_CONFIG = {
     apiKey: API_KEY,
@@ -37,6 +38,7 @@ export const analyzeRisksWithLLM = async (
     concepts = [],
     marketIndices = [],
     globalIndices = [],
+    macroNews = [],
 ) => {
     // 1. 数据预处理
     const recentData = klineData ? klineData.slice(-20) : [];
@@ -70,11 +72,11 @@ export const analyzeRisksWithLLM = async (
 
     const technicalSummary = recentData
         .map(
-            (d) =>
-                `日期:${d[0]} 收盘:${d[2]} 涨跌:${(
-                    ((d[2] - d[1]) / d[1]) *
-                    100
-                ).toFixed(2)}% 量:${d[5]}`,
+            (d, idx, arr) => {
+                const prevClose = idx > 0 ? arr[idx - 1][2] : d[1]; // 用前一日收盘价，首条用开盘价近似
+                const change = prevClose > 0 ? ((d[2] - prevClose) / prevClose * 100).toFixed(2) : "0.00";
+                return `日期:${d[0]} 收盘:${d[2]} 涨跌:${change}% 量:${d[5]}`;
+            },
         )
         .join("\n");
 
@@ -113,6 +115,14 @@ export const analyzeRisksWithLLM = async (
                   .join(" | ")
             : "暂无实时外围数据(假设正常波动)";
 
+    const macroStr =
+        macroNews.length > 0
+            ? macroNews
+                  .slice(0, 8)
+                  .map((n, i) => `${i + 1}. [${n.date}] ${n.title}`)
+                  .join("\n")
+            : "暂无宏观要闻数据。";
+
     // 3. 构建超级 Prompt (DeepSeek Optimized)
     const systemPrompt = `你是一位拥有20年全球视野的顶级量化风控专家。你的决策逻辑遵循 "Chain of Thought" (CoT) 模式。目前正在使用 DeepSeek 模型进行深度推理。
 
@@ -127,6 +137,10 @@ export const analyzeRisksWithLLM = async (
         "technicalAnalysis": "技术面分析...",
         "supportPrice": 10.5,
         "pressurePrice": 12.8,
+        "idealBuyPrice": 10.2,
+        "secondBuyPrice": 9.8,
+        "stopLoss": 9.3,
+        "takeProfit": 11.5,
         "riskFactors": {
             "market": 3,
             "valuation": 4,
@@ -142,7 +156,8 @@ export const analyzeRisksWithLLM = async (
     【核心原则 - 必须严格执行】
     1. **区分策略属性**：如果股票处于涨停或极度强势状态(涨幅>9%)，必须切换为"动量/打板策略"视角！此时RSI高位(>80)和突破布林上轨是极佳的"强者恒强"信号，绝不能视为高风险或卖出信号。仅当出现放量炸板、高位长上影线时才提示风险。
     2. **常规状态**：对于普通震荡股票(涨幅<5%)，遵循RSI超买超卖的均值回归逻辑。
-    3. **辩证分析**：通过多空辩论（Bear/Bull Debate）来得出结论。`;
+    3. **辩证分析**：通过多空辩论（Bear/Bull Debate）来得出结论。
+    4. **宏观优先级**：若【宏观环境】中出现以下关键词，必须在 negativeAlerts 中明确列出并拉高 market 风险分：地缘冲突/战争升级、美联储加息/不降息、汇率大幅贬值、系统性金融风险、贸易制裁。宏观黑天鹅事件权重高于技术面信号。`;
 
     const userPrompt = `
     请对【${stockInfo.name}】(${stockInfo.code}) 进行深度风险评估。${
@@ -170,6 +185,9 @@ export const analyzeRisksWithLLM = async (
 
     【舆情新闻】
     ${newsContext}
+
+    【宏观环境 (全球热点/政策风险)】
+    ${macroStr}
 
     【深度分析指令 - 遵循以下思维链】
     1. **多空辩论 (Bear vs Bull)**：
@@ -199,6 +217,10 @@ export const analyzeRisksWithLLM = async (
       "confidence": "信心%"
     }
   `;
+
+    if (!API_KEY) {
+        return fallbackAnalysis();
+    }
 
     try {
         const response = await axios.post(
@@ -239,6 +261,10 @@ const fallbackAnalysis = () => {
         technicalAnalysis: "无法获取技术面数据分析。",
         supportPrice: null,
         pressurePrice: null,
+        idealBuyPrice: null,
+        secondBuyPrice: null,
+        stopLoss: null,
+        takeProfit: null,
         negativeAlerts: [],
         riskFactors: {
             market: 5,

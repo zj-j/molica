@@ -69,6 +69,35 @@ export class ChartController {
     }
 
     /**
+     * 增量更新：仅更新 series 数据和 xAxis 数据，不重建整个图表结构
+     * 适用于轮询刷新场景，性能远优于 setOption(option, true)
+     */
+    updateSeriesData(seriesData, xAxisData) {
+        if (this._isDisposed || !this._chart) return;
+
+        try {
+            const patch = {}
+            if (xAxisData) {
+                // 支持多个 xAxis
+                patch.xAxis = Array.isArray(xAxisData[0])
+                    ? xAxisData.map(d => ({ data: d }))
+                    : [{ data: xAxisData }]
+            }
+            if (seriesData) {
+                patch.series = seriesData.map(s => ({ data: s }))
+            }
+
+            this._chart.setOption(patch, {
+                notMerge: false,  // 合并模式，保留已有结构
+                lazyUpdate: false,
+                silent: true,     // 静默更新，不触发事件
+            });
+        } catch (error) {
+            console.error("[ChartController] Incremental Update Error:", error);
+        }
+    }
+
+    /**
      * 错误恢复机制
      */
     recover() {
