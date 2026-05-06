@@ -27,6 +27,7 @@ const NAV_ITEMS = [
     { name: 'screener',   label: '选股', icon: '🔍' },
     { name: 'backtest',   label: '回测', icon: '📈' },
     { name: 'strategies', label: '策略', icon: '⚙️' },
+    { name: 'anti-quant', label: '反量化', icon: '🎯' },
 ]
 
 // 持仓子菜单展开状态
